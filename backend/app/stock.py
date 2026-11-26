@@ -327,29 +327,32 @@ async def sync_products() -> dict:
     prev = {x["variant_id"]: x async for x in db.stock_variants.find(
         {}, {"_id": 0, "variant_id": 1, "cost": 1, "shopify_cost": 1, "cost_history": 1})}
     cost_error = None
-    while True:
-        data, err = await _variants_page(after)
-        cost_error = cost_error or err
-        conn = data["productVariants"]
-        for v in conn["nodes"]:
-            vid = _tail(v["id"])
-            seen.add(vid)
-            p = v.get("product") or {}
-            vm = ((v.get("media") or {}).get("nodes") or [{}])
-            img = (((vm[0] if vm else {}).get("preview") or {}).get("image") or {}).get("url") or \
-                  ((((p.get("featuredMedia") or {}).get("preview") or {}).get("image") or {}).get("url"))
-            vt = v.get("title") or ""
-            await db.stock_variants.update_one({"variant_id": vid}, {
-                "$set": {"product_id": _tail(p.get("id")), "product_title": p.get("title") or "",
-                         "variant_title": "" if vt == "Default Title" else vt, "sku": v.get("sku") or "",
-                         "image": img, "status": p.get("status") or "ACTIVE", "deleted": False,
-                         "updated_at": now_iso(), **({} if err else _cost_update(prev.get(vid), _cost(v)))},
-                "$setOnInsert": {"on_hand": 0, "created_at": now_iso()},
-            }, upsert=True)
-            n += 1
-        if not conn["pageInfo"]["hasNextPage"]:
-            break
-        after = conn["pageInfo"]["endCursor"]
+    for shop_key in shopify.shop_keys():  # dacă un magazin nu răspunde, eroarea oprește tot — nu marcăm nimic „șters”
+        with shopify.use(shop_key):
+            after = None
+            while True:
+                data, err = await _variants_page(after)
+                cost_error = cost_error or err
+                conn = data["productVariants"]
+                for v in conn["nodes"]:
+                    vid = _tail(v["id"])
+                    seen.add(vid)
+                    p = v.get("product") or {}
+                    vm = ((v.get("media") or {}).get("nodes") or [{}])
+                    img = (((vm[0] if vm else {}).get("preview") or {}).get("image") or {}).get("url") or \
+                          ((((p.get("featuredMedia") or {}).get("preview") or {}).get("image") or {}).get("url"))
+                    vt = v.get("title") or ""
+                    await db.stock_variants.update_one({"variant_id": vid}, {
+                        "$set": {"product_id": _tail(p.get("id")), "product_title": p.get("title") or "",
+                                 "variant_title": "" if vt == "Default Title" else vt, "sku": v.get("sku") or "",
+                                 "image": img, "status": p.get("status") or "ACTIVE", "deleted": False, "shop": shop_key,
+                                 "updated_at": now_iso(), **({} if err else _cost_update(prev.get(vid), _cost(v)))},
+                        "$setOnInsert": {"on_hand": 0, "created_at": now_iso()},
+                    }, upsert=True)
+                    n += 1
+                if not conn["pageInfo"]["hasNextPage"]:
+                    break
+                after = conn["pageInfo"]["endCursor"]
     await db.stock_variants.update_many({"variant_id": {"$nin": list(seen)}, "status": {"$ne": "UNKNOWN"}},
                                         {"$set": {"deleted": True}})
     await _set_settings(last_product_sync=now_iso(), cost_error=cost_error)
@@ -379,7 +382,11 @@ async def process_order(node: dict, settings: dict) -> None:
     cancel = {_norm(t) for t in settings["cancel_tags"]}
     cancelled = bool(node.get("cancelledAt")) or any(t in cancel for t in tags)
     confirmed = any(t in confirm for t in tags)
+    shop_key = shopify.current()
     start_at = settings.get("start_at")
+    if start_at and shop_key != shopify.MAIN:
+        # magazin adăugat ulterior: scăderea din stoc pornește din momentul conectării lui
+        start_at = max(start_at, (settings.get("shop_start") or {}).get(shop_key) or "9999")
     prev = await db.stock_orders.find_one({"order_id": oid}, {"_id": 0}) or {}
     prev_deducted = {l["line_id"]: l.get("deducted", 0) for l in prev.get("lines", [])}
 
@@ -416,7 +423,7 @@ async def process_order(node: dict, settings: dict) -> None:
 
     reserving = confirmed and not cancelled and not node.get("closed") and any(l["unfulfilled"] for l in lines)
     await db.stock_orders.update_one({"order_id": oid}, {"$set": {
-        "order_id": oid, "name": node["name"], "created_at": node.get("createdAt"),
+        "order_id": oid, "name": node["name"], "shop": shop_key, "created_at": node.get("createdAt"),
         "updated_at": node.get("updatedAt"), "tags": node.get("tags") or [], "confirmed": confirmed,
         "cancelled": cancelled, "shopify_cancelled": bool(node.get("cancelledAt")), "closed": bool(node.get("closed")),
         "fulfillment_status": node.get("displayFulfillmentStatus"),
@@ -424,24 +431,43 @@ async def process_order(node: dict, settings: dict) -> None:
     }}, upsert=True)
 
 
-async def _fetch_orders(q: str, settings: dict) -> tuple[int, Optional[str]]:
-    after, n, last_updated = None, 0, None
-    while True:
-        data = await shopify.graphql(ORDERS_QUERY, {"q": q, "after": after})
-        conn = data["orders"]
-        for node in conn["nodes"]:
-            await process_order(node, settings)
-            n += 1
-            last_updated = max(last_updated or "", node.get("updatedAt") or "")
-        if not conn["pageInfo"]["hasNextPage"]:
-            break
-        after = conn["pageInfo"]["endCursor"]
+async def _fetch_orders(q: str, settings: dict, shops: Optional[list] = None) -> tuple[int, Optional[str]]:
+    n, last_updated = 0, None
+    for shop_key in shops or shopify.shop_keys():
+        with shopify.use(shop_key):
+            after = None
+            while True:
+                data = await shopify.graphql(ORDERS_QUERY, {"q": q, "after": after})
+                conn = data["orders"]
+                for node in conn["nodes"]:
+                    await process_order(node, settings)
+                    n += 1
+                    last_updated = max(last_updated or "", node.get("updatedAt") or "")
+                if not conn["pageInfo"]["hasNextPage"]:
+                    break
+                after = conn["pageInfo"]["endCursor"]
     return n, last_updated
+
+
+async def _start_new_shops(settings: dict) -> dict:
+    """Magazin nou conectat: de acum i se urmăresc comenzile; aducem comenzile neexpediate ca să apară la „Rezervat”."""
+    started = dict(settings.get("shop_start") or {})
+    for key in shopify.shop_keys():
+        if key == shopify.MAIN or key in started:
+            continue
+        started[key] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        await _set_settings(shop_start=started)
+        settings["shop_start"] = started
+        since = (datetime.now(timezone.utc) - timedelta(days=RESERVE_WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        await _fetch_orders(f"created_at:>'{since}' -fulfillment_status:shipped", settings, [key])
+    return settings
 
 
 async def sync_orders() -> dict:
     settings = await get_settings()
     cursor = settings.get("orders_cursor")
+    if cursor:
+        settings = await _start_new_shops(settings)
     if not cursor:
         since = (datetime.now(timezone.utc) - timedelta(days=RESERVE_WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
         n, last = await _fetch_orders(f"created_at:>'{since}' -fulfillment_status:shipped", settings)
@@ -461,9 +487,15 @@ _sync_lock = asyncio.Lock()
 async def sync_all(products: bool = False) -> dict:
     async with _sync_lock:
         out = {}
+        perr = None
         if products:
-            out["products"] = await sync_products()
+            try:
+                out["products"] = await sync_products()
+            except Exception as e:  # noqa: BLE001 — comenzile se sincronizează oricum
+                perr = e
         out["orders"] = await sync_orders()
+        if perr:
+            raise perr
         # curățenie: comenzile vechi și închise nu mai contează pentru rezervări
         old = (datetime.now(timezone.utc) - timedelta(days=RESERVE_WINDOW_DAYS + 15)).isoformat()
         await get_db().stock_orders.delete_many({"created_at": {"$lt": old}, "reserving": False})
@@ -601,13 +633,15 @@ def _row(v: dict, reserved: dict) -> dict:
     on_hand = int(v.get("on_hand") or 0)
     return {**{k: v.get(k) for k in ("variant_id", "product_id", "product_title", "variant_title", "sku", "image",
                                       "status", "deleted", "bundle", "min_stock", "location", "untracked")},
+            "shop": v.get("shop") or shopify.MAIN,
             "is_bundle": is_bundle(v), "surprise": bool(v.get("surprise")), "never_counted": not v.get("counted_at"),
             "on_hand": on_hand, "reserved": r["qty"], "available": on_hand - r["qty"],
             "need": max(0, r["qty"] - max(on_hand, 0))}
 
 
 @router.get("/items")
-async def list_items(q: Optional[str] = None, view: str = "active", _: dict = Depends(get_current_user)):
+async def list_items(q: Optional[str] = None, view: str = "active", shop: Optional[str] = None,
+                     _: dict = Depends(get_current_user)):
     db = get_db()
     # produsele șterse din Shopify nu apar în niciun filtru
     query: dict = {"status": STOCK_STATUSES, "deleted": {"$ne": True}, "untracked": {"$ne": True}}
@@ -620,6 +654,8 @@ async def list_items(q: Optional[str] = None, view: str = "active", _: dict = De
     if q:
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"product_title": rx}, {"variant_title": rx}, {"sku": rx}]
+    if shop:
+        query.update(shopify.shop_filter(shop))
     variants = await db.stock_variants.find(query, {"_id": 0}).sort([("product_title", 1), ("variant_title", 1)]).to_list(20000)
     reserved = await reserved_map()
     rows = [_row(v, reserved) for v in variants]

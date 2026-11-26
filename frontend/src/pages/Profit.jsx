@@ -16,8 +16,10 @@ export default function Profit() {
   const [params, setParams] = useSearchParams();
   const [sum, setSum] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const load = () => api("/profit/summary").then(setSum).catch((e) => toast.error(e.message));
-  useEffect(() => { if (isAdmin) load(); }, [isAdmin]); // eslint-disable-line
+  const shop = params.get("site") || "";
+  const load = () => api(`/profit/summary${shop ? `?shop=${shop}` : ""}`).then(setSum).catch((e) => toast.error(e.message));
+  useEffect(() => { if (isAdmin) load(); }, [isAdmin, shop]); // eslint-disable-line
+  const go = (o) => { const n = { luna: params.get("luna") || "", site: shop, ...o }; Object.keys(n).forEach((k) => !n[k] && delete n[k]); setParams(n); };
   useEffect(() => {
     if (!sum?.settings?.backfill_running) return;
     const t = setInterval(load, 8000);
@@ -54,10 +56,19 @@ export default function Profit() {
       {s.last_error && <div className="mb-4 rounded-xl bg-amber-50 px-5 py-3 text-sm text-amber-800 ring-1 ring-amber-200">Ultima sincronizare a dat eroare: {s.last_error}</div>}
       {!s.shipping_cost && <div className="mb-4 rounded-xl bg-amber-50 px-5 py-3 text-sm text-amber-800 ring-1 ring-amber-200">Nu ai setat costul implicit de livrare curier per colet. Apasă „Setări firmă” sau completează-l pe fiecare lună.</div>}
 
-      <MonthPicker periods={sum.months.map((m) => m.period)} value={period} onChange={(p) => setParams({ luna: p })} />
-      {period && <MonthDetail key={period} period={period} onSaved={load} />}
+      {(sum.shops || []).length > 1 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {[{ key: "", label: "Total firmă" }, ...sum.shops].map((x) => (
+            <button key={x.key} onClick={() => go({ site: x.key })}
+              className={cx("rounded-full px-4 py-1.5 text-sm font-semibold ring-1 transition", shop === x.key ? "bg-slate-900 text-white ring-slate-900" : "bg-white text-slate-700 ring-slate-200 hover:bg-slate-50")}>{x.label}</button>
+          ))}
+          {shop && <span className="text-xs text-slate-500">Pe site se văd vânzările, costul produselor, livrarea, coletarea și reclamele lui. Costurile fixe, „alte costuri” și impozitul sunt doar pe Total firmă.</span>}
+        </div>
+      )}
+      <MonthPicker periods={sum.months.map((m) => m.period)} value={period} onChange={(p) => go({ luna: p })} />
+      {period && <MonthDetail key={period + shop} period={period} shop={shop} shops={sum.shops || []} onSaved={load} />}
       <div className="mb-2 mt-8 text-sm font-semibold text-slate-700">Toate lunile</div>
-      <MonthsTable months={sum.months} active={period} onPick={(p) => { setParams({ luna: p }); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
+      <MonthsTable months={sum.months} active={period} onPick={(p) => { go({ luna: p }); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
       {settingsOpen && <SettingsModal s={s} onClose={() => setSettingsOpen(false)} onSaved={() => { setSettingsOpen(false); load(); }} />}
     </div>
   );
@@ -147,14 +158,17 @@ function Line({ label: l, value, sub, neg, strong, big }) {
   );
 }
 
-function MonthDetail({ period, onSaved }) {
+function MonthDetail({ period, onSaved, shop = "", shops = [] }) {
+  const others = shops.slice(1); // site-urile în afară de cel principal
+  const siteLabel = shop ? (shops.find((x) => x.key === shop)?.label || shop) : "";
   const toast = useToast();
   const [d, setD] = useState(null);
   const [f, setF] = useState(null);
   const [busy, setBusy] = useState(false);
-  const load = () => api(`/profit/month/${period}`).then((x) => {
+  const load = () => api(`/profit/month/${period}${shop ? `?shop=${shop}` : ""}`).then((x) => {
     setD(x);
     setF({
+      ads_by_shop: Object.fromEntries(others.map((o) => [o.key, { facebook: x.inputs.ads_by_shop?.[o.key]?.facebook || "", google: x.inputs.ads_by_shop?.[o.key]?.google || "", tiktok: x.inputs.ads_by_shop?.[o.key]?.tiktok || "" }])),
       ads_facebook: x.inputs.ads_facebook || "", ads_google: x.inputs.ads_google || "", ads_tiktok: x.inputs.ads_tiktok || "",
       other_costs: x.inputs.other_costs || "", other_note: x.inputs.other_note || "",
       parcel_cost: x.inputs.parcel_cost ?? "", shipping_cost: x.inputs.shipping_cost ?? "",
@@ -165,10 +179,12 @@ function MonthDetail({ period, onSaved }) {
   const dirty = useMemo(() => d && f && JSON.stringify({
     a: num(f.ads_facebook), b: num(f.ads_google), c: num(f.ads_tiktok), o: num(f.other_costs), n: f.other_note,
     p: f.parcel_cost === "" ? null : num(f.parcel_cost), sh: f.shipping_cost === "" ? null : num(f.shipping_cost), x: f.fixed_costs,
+    s: others.map((o) => ["facebook", "google", "tiktok"].map((c) => num(f.ads_by_shop?.[o.key]?.[c]))),
   }) !== JSON.stringify({
     a: num(d.inputs.ads_facebook), b: num(d.inputs.ads_google), c: num(d.inputs.ads_tiktok), o: num(d.inputs.other_costs), n: d.inputs.other_note || "",
     p: d.inputs.parcel_cost ?? null, sh: d.inputs.shipping_cost ?? null, x: d.inputs.fixed_costs,
-  }), [d, f]);
+    s: others.map((o) => ["facebook", "google", "tiktok"].map((c) => num(d.inputs.ads_by_shop?.[o.key]?.[c]))),
+  }), [d, f]); // eslint-disable-line
   const save = async () => {
     setBusy(true);
     try {
@@ -178,8 +194,9 @@ function MonthDetail({ period, onSaved }) {
         parcel_cost: f.parcel_cost === "" ? null : num(f.parcel_cost),
         shipping_cost: f.shipping_cost === "" ? null : num(f.shipping_cost),
         fixed_costs: f.fixed_costs ? f.fixed_costs.map((c) => ({ name: c.name, amount: num(c.amount) })) : null,
+        ads_by_shop: Object.fromEntries(others.map((o) => [o.key, { facebook: num(f.ads_by_shop?.[o.key]?.facebook), google: num(f.ads_by_shop?.[o.key]?.google), tiktok: num(f.ads_by_shop?.[o.key]?.tiktok) }])),
       } });
-      setD(x); toast.success("Salvat"); onSaved?.();
+      toast.success("Salvat"); await load(); onSaved?.();
     } catch (e) { toast.error(e.message); } finally { setBusy(false); }
   };
   if (!d || !f) return <PageLoader />;
@@ -188,7 +205,7 @@ function MonthDetail({ period, onSaved }) {
     <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_420px]">
       <Card>
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <div className="text-lg font-bold">{label(period)}</div>
+          <div className="text-lg font-bold">{label(period)}{siteLabel && <span className="ml-2 rounded bg-emerald-100 px-2 py-0.5 align-middle text-xs font-bold uppercase tracking-wider text-emerald-800">{siteLabel}</span>}</div>
           <div className={cx("inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold", d.net_profit < 0 ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700")}>
             {d.net_profit < 0 ? <TrendingDown className="h-4 w-4" /> : <TrendingUp className="h-4 w-4" />} {money(d.net_profit)}
           </div>
@@ -203,13 +220,15 @@ function MonthDetail({ period, onSaved }) {
           <Line label="Coletare (ambalare)" value={d.packing} neg sub={`${d.parcels} colete × ${money(d.parcel_cost)}${k}`} />
           <Line label="Reclame" value={d.ads_total} neg
             sub={`Facebook ${money(d.ads.facebook)} · Google ${money(d.ads.google)} · TikTok ${money(d.ads.tiktok)}${d.roas ? ` · ROAS ${d.roas}` : ""}`} />
-          <Line label="Costuri fixe lunare" value={d.fixed} neg sub={(d.fixed_list || []).map((c) => `${c.name} ${money(c.amount)}`).join(" · ") || "nesetate"} />
-          {d.other > 0 && <Line label="Alte costuri" value={d.other} neg sub={[d.other_note, "fără TVA"].filter(Boolean).join(" · ")} />}
-          <Line label="Profit înainte de impozit" value={d.profit_before_tax} strong neg={d.profit_before_tax < 0} />
-          <Line label={d.tax_label} value={d.tax} neg />
-          <Line label="Profit net rămas în firmă" value={d.net_profit} strong big neg={d.net_profit < 0} sub={`marjă netă ${d.margin}% din venituri`} />
+          {!shop && <Line label="Costuri fixe lunare" value={d.fixed} neg sub={(d.fixed_list || []).map((c) => `${c.name} ${money(c.amount)}`).join(" · ") || "nesetate"} />}
+          {!shop && d.other > 0 && <Line label="Alte costuri" value={d.other} neg sub={[d.other_note, "fără TVA"].filter(Boolean).join(" · ")} />}
+          {!shop && <Line label="Profit înainte de impozit" value={d.profit_before_tax} strong neg={d.profit_before_tax < 0} />}
+          {!shop && <Line label={d.tax_label} value={d.tax} neg />}
+          {shop
+            ? <Line label={`Contribuția site-ului ${siteLabel}`} value={d.net_profit} strong big neg={d.net_profit < 0} sub={`${d.margin}% din venituri · înainte de costurile fixe, alte costuri și impozit (acestea sunt pe Total firmă)`} />
+            : <Line label="Profit net rămas în firmă" value={d.net_profit} strong big neg={d.net_profit < 0} sub={`marjă netă ${d.margin}% din venituri`} />}
         </div>
-        <div className="mx-5 mb-4 rounded-lg bg-slate-50 px-4 py-3 ring-1 ring-slate-200">
+        <div className={cx("mx-5 mb-4 rounded-lg bg-slate-50 px-4 py-3 ring-1 ring-slate-200", shop && "hidden")}>
           <div className="flex items-baseline justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-slate-800">Valoare stoc în depozit la sfârșitul lunii</div>
@@ -240,9 +259,19 @@ function MonthDetail({ period, onSaved }) {
         <div className="border-b border-slate-100 px-5 py-4 font-semibold">Costuri introduse pentru {label(period)}</div>
         <div className="space-y-3 px-5 py-4">
           <div className="text-xs text-slate-500">Sumele se introduc <strong>fără TVA</strong>, în lei.</div>
+          {others.length > 0 && <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Reclame {shops[0].label}</div>}
           <Field label="Reclame Facebook / Meta"><Input inputMode="decimal" value={f.ads_facebook} onChange={(e) => setF({ ...f, ads_facebook: e.target.value })} placeholder="0" /></Field>
           <Field label="Reclame Google"><Input inputMode="decimal" value={f.ads_google} onChange={(e) => setF({ ...f, ads_google: e.target.value })} placeholder="0" /></Field>
           <Field label="Reclame TikTok"><Input inputMode="decimal" value={f.ads_tiktok} onChange={(e) => setF({ ...f, ads_tiktok: e.target.value })} placeholder="0" /></Field>
+          {others.map((o) => (
+            <div key={o.key} className="space-y-3 rounded-lg bg-emerald-50/60 p-3 ring-1 ring-emerald-100">
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-800">Reclame {o.label}</div>
+              {[["facebook", "Reclame Facebook / Meta"], ["google", "Reclame Google"], ["tiktok", "Reclame TikTok"]].map(([c, l]) => (
+                <Field key={c} label={l}><Input inputMode="decimal" value={f.ads_by_shop?.[o.key]?.[c] ?? ""} placeholder="0"
+                  onChange={(e) => setF({ ...f, ads_by_shop: { ...f.ads_by_shop, [o.key]: { ...(f.ads_by_shop?.[o.key] || {}), [c]: e.target.value } } })} /></Field>
+              ))}
+            </div>
+          ))}
           <Field label="Cost mediu livrare curier per colet în această lună"><Input inputMode="decimal" value={f.shipping_cost} onChange={(e) => setF({ ...f, shipping_cost: e.target.value })} placeholder={`implicit din setări (${d.shipping_cost} lei)`} /></Field>
           <Field label="Cost coletare (ambalare) per colet în această lună"><Input inputMode="decimal" value={f.parcel_cost} onChange={(e) => setF({ ...f, parcel_cost: e.target.value })} placeholder={`implicit din setări (${d.parcel_cost} lei)`} /></Field>
           <div>

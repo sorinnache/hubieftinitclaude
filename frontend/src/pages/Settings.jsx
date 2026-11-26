@@ -79,6 +79,11 @@ function Integrations() {
           <Check ok={d.shopify.connected} sub={d.shopify.connected ? `${d.shopify.shop_name} (${d.shopify.shop}) · ${d.shopify.method}` : d.shopify.error}>
             Shopify — preluare comenzi
           </Check>
+          {d.shopify.second && (
+            <Check ok={d.shopify.second.connected} sub={d.shopify.second.connected ? `${d.shopify.second.shop_name} (${d.shopify.second.shop})` : d.shopify.second.error}>
+              Shopify — al doilea magazin ({d.shopify.second.label})
+            </Check>
+          )}
           <Check ok={d.gls.ok} sub={d.gls.ok ? `Client GLS ${d.gls.client_number}` : d.gls.error || "Lipsesc GLS_USERNAME / GLS_PASSWORD / GLS_CLIENT_NUMBER"}>
             GLS — chemare curier
           </Check>

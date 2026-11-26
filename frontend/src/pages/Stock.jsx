@@ -114,17 +114,32 @@ function SyncButton({ onDone }) {
   );
 }
 
-function useItems(view = "active") {
+function useItems(view = "active", shop = "") {
   const [items, setItems] = useState(null);
-  const load = () => api(`/stock/items?view=${view}`).then(setItems).catch(() => setItems([]));
-  useEffect(() => { setItems(null); load(); }, [view]); // eslint-disable-line
+  const load = () => api(`/stock/items?view=${view}${shop ? `&shop=${shop}` : ""}`).then(setItems).catch(() => setItems([]));
+  useEffect(() => { setItems(null); load(); }, [view, shop]); // eslint-disable-line
   return [items, load];
+}
+
+// magazinele conectate (IEFTINIT + al doilea site, dacă există)
+let shopsCache = null;
+export function useShops() {
+  const [shops, setShops] = useState(shopsCache || []);
+  useEffect(() => { if (!shopsCache) api("/shopify/shops").then((r) => { shopsCache = r.shops; setShops(r.shops); }).catch(() => {}); }, []);
+  return shops;
+}
+export function ShopBadge({ shop, shops }) {
+  if (!shops || shops.length < 2 || !shop || shop === shops[0].key) return null;
+  const s = shops.find((x) => x.key === shop);
+  return <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1.5 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wider text-emerald-800">{s?.label || shop}</span>;
 }
 
 function StockList({ summary, onChanged, goInventory }) {
   const toast = useToast();
   const [view, setView] = useState("active");
-  const [items, reload] = useItems(view);
+  const [shop, setShop] = useState("");
+  const shops = useShops();
+  const [items, reload] = useItems(view, shop);
   const toggleBundle = async (r, on) => {
     if (on && r.on_hand && !window.confirm(`„${productName(r)}” are ${r.on_hand} buc în depozit. Un pachet nu are stoc propriu, așa că soldul lui devine 0 (stocul se ține pe componente). Continui?`)) return;
     if (!on && r.bundle?.length && !window.confirm("Debifezi pachetul? Componentele setate pentru el se șterg.")) return;
@@ -167,11 +182,17 @@ function StockList({ summary, onChanged, goInventory }) {
         </div>
       )}
       <Card className="mb-4 p-3">
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_220px]">
+        <div className={cx("grid grid-cols-1 gap-2", shops.length > 1 ? "md:grid-cols-[1fr_170px_220px]" : "md:grid-cols-[1fr_220px]")}>
           <div className="relative">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Caută produs sau SKU…" className="pl-9" />
           </div>
+          {shops.length > 1 && (
+            <Select value={shop} onChange={(e) => setShop(e.target.value)}>
+              <option value="">Toate site-urile</option>
+              {shops.map((x) => <option key={x.key} value={x.key}>Doar {x.label}</option>)}
+            </Select>
+          )}
           <Select value={view} onChange={(e) => setView(e.target.value)}>
             <option value="active">Produse active + draft</option>
             <option value="reserved">Doar cu rezervări</option>
@@ -213,7 +234,7 @@ function StockList({ summary, onChanged, goInventory }) {
                       <div className="flex items-center gap-3">
                         <Thumb src={r.image} />
                         <div className="min-w-0">
-                          <div className="line-clamp-2 font-medium">{r.product_title}</div>
+                          <div className="line-clamp-2 font-medium">{r.product_title}<ShopBadge shop={r.shop} shops={shops} /></div>
                           <div className="text-xs text-slate-500">
                             {r.variant_title}
                             {r.is_bundle && <Pill className="ml-1 bg-violet-50 text-violet-700 ring-violet-200"><Layers className="mr-1 h-3 w-3" />{r.surprise ? "Produs surpriză" : "Pachet"}</Pill>}

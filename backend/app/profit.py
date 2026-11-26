@@ -91,7 +91,7 @@ async def _save(node: dict):
     delivered = sorted(f["delivered_at"] for f in fuls if f["delivered_at"] and (f["display"] == "DELIVERED"))
     ship = node.get("shippingAddress") or {}
     await get_db().profit_orders.update_one({"order_id": _tail(node["id"])}, {"$set": {
-        "order_id": _tail(node["id"]), "name": node["name"], "created_at": node.get("createdAt"),
+        "order_id": _tail(node["id"]), "name": node["name"], "shop": shopify.current(), "created_at": node.get("createdAt"),
         "updated_at": node.get("updatedAt"), "cancelled": bool(node.get("cancelledAt")), "test": bool(node.get("test")),
         "total": float(((node.get("currentTotalPriceSet") or {}).get("shopMoney") or {}).get("amount") or 0),
         "total_original": float(((node.get("totalPriceSet") or {}).get("shopMoney") or {}).get("amount") or 0),
@@ -102,19 +102,23 @@ async def _save(node: dict):
     }}, upsert=True)
 
 
-async def _fetch(q: str, progress_key: Optional[str] = None) -> int:
-    after, n = None, 0
-    while True:
-        data = await shopify.graphql(ORDERS_QUERY, {"q": q, "after": after})
-        conn = data["orders"]
-        for node in conn["nodes"]:
-            await _save(node)
-            n += 1
-        if progress_key:
-            await _set(**{progress_key: n})
-        if not conn["pageInfo"]["hasNextPage"]:
-            return n
-        after = conn["pageInfo"]["endCursor"]
+async def _fetch(q: str, progress_key: Optional[str] = None, shops: Optional[list] = None) -> int:
+    n = 0
+    for shop_key in shops or shopify.shop_keys():
+        with shopify.use(shop_key):
+            after = None
+            while True:
+                data = await shopify.graphql(ORDERS_QUERY, {"q": q, "after": after})
+                conn = data["orders"]
+                for node in conn["nodes"]:
+                    await _save(node)
+                    n += 1
+                if progress_key:
+                    await _set(**{progress_key: n})
+                if not conn["pageInfo"]["hasNextPage"]:
+                    break
+                after = conn["pageInfo"]["endCursor"]
+    return n
 
 
 _lock = asyncio.Lock()
@@ -133,8 +137,17 @@ async def sync(full_recent: bool = False) -> dict:
             out["backfill"] = await _fetch(f"created_at:>='{since}'", "backfill_count")
             await _set(backfill_running=False, backfill_done_from=s["backfill_from"], backfill_done_at=now_iso(),
                        query_version=QUERY_VERSION,
+                       shops_done=shopify.shop_keys(),
                        cursor=now.strftime("%Y-%m-%dT%H:%M:%SZ"), last_recent=now_iso())
             return out
+        # magazin conectat ulterior: îi aducem o singură dată tot istoricul de comenzi
+        done = s.get("shops_done") or [shopify.MAIN]
+        new = [k for k in shopify.shop_keys() if k not in done]
+        if new:
+            since = f"{s['backfill_from']}-01T00:00:00+02:00"
+            await _set(backfill_running=True, backfill_count=0, backfill_started=now_iso())
+            out["backfill_new_shop"] = await _fetch(f"created_at:>='{since}'", "backfill_count", new)
+            await _set(backfill_running=False, shops_done=done + new, backfill_done_at=now_iso())
         cursor = s.get("cursor") or now.strftime("%Y-%m-%dT%H:%M:%SZ")
         since = (datetime.fromisoformat(cursor.replace("Z", "+00:00")) - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
         out["updated"] = await _fetch(f"updated_at:>'{since}'")
@@ -176,10 +189,31 @@ async def _month_inputs(period: str) -> dict:
             "parcel_cost": None, "shipping_cost": None, "fixed_costs": None, **doc}
 
 
-async def compute(period: str, settings: Optional[dict] = None, detail: bool = False) -> dict:
+def _ads_for(inp: dict, shop: Optional[str]) -> dict:
+    """Reclame pe site. Câmpurile vechi ads_facebook/google/tiktok sunt ale magazinului principal;
+    celelalte magazine sunt în ads_by_shop. Fără `shop` = totalul pe firmă."""
+    main = {"facebook": float(inp.get("ads_facebook") or 0), "google": float(inp.get("ads_google") or 0),
+            "tiktok": float(inp.get("ads_tiktok") or 0)}
+    other = inp.get("ads_by_shop") or {}
+    g = lambda k: {c: float((other.get(k) or {}).get(c) or 0) for c in ("facebook", "google", "tiktok")}  # noqa: E731
+    if shop == shopify.MAIN:
+        return main
+    if shop:
+        return g(shop)
+    tot = dict(main)
+    for k in other:
+        for c, v in g(k).items():
+            tot[c] += v
+    return tot
+
+
+async def compute(period: str, settings: Optional[dict] = None, detail: bool = False, shop: Optional[str] = None) -> dict:
+    """shop=None → total pe firmă. shop=cheie → doar acel site: vânzări, cost produse, coletare, livrare și reclamele lui;
+    costurile fixe, „alte costuri” și impozitul sunt ale firmei și NU se împart pe site-uri (rezultatul = contribuția site-ului)."""
     db = get_db()
     s = settings or await get_settings()
     inp = await _month_inputs(period)
+    sf = shopify.shop_filter(shop)
     a, b = _month_bounds(period)
     vat = float(s["vat_rate"]) / 100
     costs = {v["variant_id"]: v for v in await db.stock_variants.find(
@@ -189,9 +223,9 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     from . import stock as _stock
     # vânzări: comenzile PLASATE în lună care au ajuns la statusul DELIVERED (oricând au fost livrate)
     gross, orders_delivered, cogs_net, missing = 0.0, 0, 0.0, {}
-    placed = await db.profit_orders.count_documents({"created_at": {"$gte": a, "$lt": b}, "test": {"$ne": True}})
+    placed = await db.profit_orders.count_documents({"created_at": {"$gte": a, "$lt": b}, "test": {"$ne": True}, **sf})
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "delivered_at": {"$ne": None},
-                                          "cancelled": False, "test": {"$ne": True}},
+                                          "cancelled": False, "test": {"$ne": True}, **sf},
                                          {"_id": 0, "total": 1, "lines": 1, "created_at": 1}):
         orders_delivered += 1
         gross += o["total"]
@@ -213,12 +247,12 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     # colete trimise pentru comenzile plasate în lună (toate, inclusiv cele refuzate ulterior)
     parcels, shipped_orders = 0, 0
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "fulfillments.status": "SUCCESS",
-                                          "test": {"$ne": True}}, {"_id": 0, "fulfillments": 1}):
+                                          "test": {"$ne": True}, **sf}, {"_id": 0, "fulfillments": 1}):
         n = sum(1 for f in o["fulfillments"] if f["status"] == "SUCCESS")
         parcels += n
         shipped_orders += 1 if n else 0
     return_pickups = 0
-    if s.get("include_return_pickups"):
+    if s.get("include_return_pickups") and shop in (None, shopify.MAIN):
         a_loc = datetime.fromisoformat(a.replace("Z", "+00:00")).isoformat()
         b_loc = datetime.fromisoformat(b.replace("Z", "+00:00")).isoformat()
         async for sh in db.shipments.find({"ref_type": "return", "status": {"$nin": ["cancelled"]}}, {"_id": 0, "created_at": 1}):
@@ -234,10 +268,11 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     shipping_cost = float(inp["shipping_cost"] if inp.get("shipping_cost") is not None else s.get("shipping_cost") or 0)
     fixed_list = inp["fixed_costs"] if inp["fixed_costs"] is not None else s["fixed_costs"]
     fixed = sum(float(f.get("amount") or 0) for f in fixed_list)
-    ads = {"facebook": float(inp["ads_facebook"] or 0), "google": float(inp["ads_google"] or 0),
-           "tiktok": float(inp["ads_tiktok"] or 0)}
+    ads = _ads_for(inp, shop)
     ads_total = sum(ads.values())
     other = float(inp["other_costs"] or 0)
+    if shop:  # costurile firmei nu se împart pe site-uri
+        fixed, fixed_list, other = 0.0, [], 0.0
 
     payer = bool(s["vat_payer"])
     revenue = gross / (1 + vat) if payer else gross
@@ -250,13 +285,15 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     other = other * k  # „alte costuri” se introduc fără TVA
     total_costs = cogs + packing + courier + ads_cost + fixed + other
     pbt = revenue - total_costs
-    regime = s["tax_regime"]
+    regime = s["tax_regime"] if not shop else "site"
     if regime == "profit":
         tax = max(pbt, 0) * float(s["profit_tax_rate"]) / 100
         tax_label = f"Impozit pe profit {float(s['profit_tax_rate']):g}%"
     elif regime == "micro":
         tax = revenue * float(s["micro_rate"]) / 100
         tax_label = f"Impozit micro {float(s['micro_rate']):g}% din venituri"
+    elif regime == "site":
+        tax, tax_label = 0.0, "Impozitul se calculează doar pe total firmă"
     else:
         tax, tax_label = 0.0, "Fără impozit"
     net = pbt - tax
@@ -274,9 +311,9 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
         "roas": r2(gross / ads_total) if ads_total else None,
         "missing_cost": sorted(missing.values(), key=lambda m: -m["qty"]),
         "inputs": {k2: inp.get(k2) for k2 in ("ads_facebook", "ads_google", "ads_tiktok", "other_costs", "other_note",
-                                              "parcel_cost", "shipping_cost", "fixed_costs")},
-        "vat_payer": payer,
-        "stock_end": await _stock_end(period),
+                                              "parcel_cost", "shipping_cost", "fixed_costs", "ads_by_shop")},
+        "vat_payer": payer, "shop": shop, "shops": shopify.shops(),
+        "stock_end": await _stock_end(period) if not shop else None,
     }
     return out
 
@@ -320,23 +357,25 @@ def _periods(n: int = 12) -> list[str]:
 
 # ------------------------------------------------------------------ API
 @router.get("/summary")
-async def summary(months: int = 12, _: dict = Depends(require_admin)):
+async def summary(months: int = 12, shop: Optional[str] = None, _: dict = Depends(require_admin)):
     s = await get_settings()
     start = s["backfill_from"]
     periods = [p for p in _periods(months) if p >= start]
-    rows = [await compute(p, s) for p in periods]
+    shop = shop if shop in shopify.shop_keys() else None
+    rows = [await compute(p, s, shop=shop) for p in periods]
     for r in rows:
         r.pop("fixed_list", None)
-    return {"months": rows, "settings": s, "orders_synced": await get_db().profit_orders.count_documents({})}
+    return {"months": rows, "settings": s, "shops": shopify.shops(), "shop": shop,
+            "orders_synced": await get_db().profit_orders.count_documents({})}
 
 
 @router.get("/month/{period}")
-async def month(period: str, _: dict = Depends(require_admin)):
+async def month(period: str, shop: Optional[str] = None, _: dict = Depends(require_admin)):
     try:
         _month_bounds(period)
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Lună invalidă")
-    return await compute(period, detail=True)
+    return await compute(period, detail=True, shop=shop if shop in shopify.shop_keys() else None)
 
 
 class FixedCost(BaseModel):
@@ -353,6 +392,7 @@ class MonthInputs(BaseModel):
     parcel_cost: Optional[float] = Field(default=None, ge=0)
     shipping_cost: Optional[float] = Field(default=None, ge=0)
     fixed_costs: Optional[list[FixedCost]] = None
+    ads_by_shop: dict[str, dict[str, float]] = {}  # reclamele celorlalte site-uri: {"stimul": {"facebook": .., "google": .., "tiktok": ..}}
 
 
 @router.put("/month/{period}")

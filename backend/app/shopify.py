@@ -6,6 +6,8 @@ Tokenul de acces se obține, în ordine:
   3. client credentials (aplicație din Dev Dashboard, aceeași organizație cu magazinul)
 """
 import asyncio
+import contextlib
+import contextvars
 import hashlib
 import hmac
 import logging
@@ -19,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from . import audit, config
-from .auth import require_admin
+from .auth import get_current_user, require_admin
 from .db import get_db, now_iso
 from .normalize import normalize_order_number, normalize_phone_ro
 
@@ -27,17 +29,80 @@ log = logging.getLogger("shopify")
 
 router = APIRouter(prefix="/shopify", tags=["shopify"])
 
-_cc_cache: dict = {"token": None, "exp": 0.0}
+_cc_cache: dict = {}
+
+# ---------- mai multe magazine ----------
+MAIN = "ieftinit"
+SECOND = "stimul"
+_cur: contextvars.ContextVar = contextvars.ContextVar("shopify_shop", default=MAIN)
+
+
+def shop_keys() -> list[str]:
+    """Magazinele conectate: cel principal + al doilea, dacă e configurat (SHOPIFY2_SHOP)."""
+    return [MAIN] + ([SECOND] if config.SHOPIFY2_SHOP else [])
+
+
+def shops() -> list[dict]:
+    return [{"key": MAIN, "label": config.SHOPIFY_NAME}] + (
+        [{"key": SECOND, "label": config.SHOPIFY2_NAME}] if config.SHOPIFY2_SHOP else [])
+
+
+def current() -> str:
+    return _cur.get()
+
+
+@contextlib.contextmanager
+def use(key: str):
+    """Toate cererile Shopify din interior merg la magazinul `key`."""
+    tok = _cur.set(key or MAIN)
+    try:
+        yield
+    finally:
+        _cur.reset(tok)
+
+
+def shop_filter(key: Optional[str]) -> dict:
+    """Filtru Mongo pe site. Înregistrările vechi, fără câmpul `shop`, țin de magazinul principal."""
+    if not key:
+        return {}
+    return {"shop": {"$in": [MAIN, None]}} if key == MAIN else {"shop": key}
 
 
 async def _shop() -> str:
+    if current() == SECOND:
+        return config.SHOPIFY2_SHOP
     if config.SHOPIFY_SHOP:
         return config.SHOPIFY_SHOP
     doc = await get_db().settings.find_one({"key": "shopify"}, {"_id": 0})
     return (doc or {}).get("shop", "")
 
 
+async def _client_credentials(shop: str, cid: str, secret: str) -> Optional[str]:
+    c = _cc_cache.setdefault(shop, {"token": None, "exp": 0.0})
+    if c["token"] and time.time() < c["exp"]:
+        return c["token"]
+    try:
+        async with httpx.AsyncClient(timeout=20) as cli:
+            r = await cli.post(f"https://{shop}/admin/oauth/access_token",
+                               data={"grant_type": "client_credentials", "client_id": cid, "client_secret": secret})
+        if r.status_code == 200 and r.json().get("access_token"):
+            data = r.json()
+            c["token"] = data["access_token"]
+            c["exp"] = time.time() + int(data.get("expires_in", 86399)) - 120
+            return c["token"]
+        log.warning("client_credentials refuzat (%s): %s %s", shop, r.status_code, r.text[:200])
+    except Exception as e:  # noqa: BLE001
+        log.warning("client_credentials eșuat (%s): %s", shop, e)
+    return None
+
+
 async def _token() -> Optional[str]:
+    if current() == SECOND:
+        if config.SHOPIFY2_ACCESS_TOKEN:
+            return config.SHOPIFY2_ACCESS_TOKEN
+        if config.SHOPIFY2_SHOP and config.SHOPIFY2_CLIENT_ID and config.SHOPIFY2_CLIENT_SECRET:
+            return await _client_credentials(config.SHOPIFY2_SHOP, config.SHOPIFY2_CLIENT_ID, config.SHOPIFY2_CLIENT_SECRET)
+        return None
     if config.SHOPIFY_ACCESS_TOKEN:
         return config.SHOPIFY_ACCESS_TOKEN
     doc = await get_db().settings.find_one({"key": "shopify"}, {"_id": 0})
@@ -45,40 +110,21 @@ async def _token() -> Optional[str]:
         return doc["access_token"]
     shop = await _shop()
     if shop and config.SHOPIFY_CLIENT_ID and config.SHOPIFY_CLIENT_SECRET:
-        if _cc_cache["token"] and time.time() < _cc_cache["exp"]:
-            return _cc_cache["token"]
-        try:
-            async with httpx.AsyncClient(timeout=20) as cli:
-                r = await cli.post(
-                    f"https://{shop}/admin/oauth/access_token",
-                    data={
-                        "grant_type": "client_credentials",
-                        "client_id": config.SHOPIFY_CLIENT_ID,
-                        "client_secret": config.SHOPIFY_CLIENT_SECRET,
-                    },
-                )
-            if r.status_code == 200 and r.json().get("access_token"):
-                data = r.json()
-                _cc_cache["token"] = data["access_token"]
-                _cc_cache["exp"] = time.time() + int(data.get("expires_in", 86399)) - 120
-                return _cc_cache["token"]
-            log.warning("client_credentials refuzat: %s %s", r.status_code, r.text[:200])
-        except Exception as e:  # noqa: BLE001
-            log.warning("client_credentials eșuat: %s", e)
+        return await _client_credentials(shop, config.SHOPIFY_CLIENT_ID, config.SHOPIFY_CLIENT_SECRET)
     return None
 
 
 async def graphql(query: str, variables: dict | None = None) -> dict:
     shop, token = await _shop(), await _token()
     if not shop or not token:
-        raise RuntimeError("Shopify nu este conectat")
+        raise RuntimeError(f"Shopify nu este conectat ({current()})" if current() != MAIN else "Shopify nu este conectat")
     url = f"https://{shop}/admin/api/{config.SHOPIFY_API_VERSION}/graphql.json"
     for attempt in range(5):
         async with httpx.AsyncClient(timeout=40) as cli:
             r = await cli.post(url, json={"query": query, "variables": variables or {}},
                                headers={"X-Shopify-Access-Token": token, "Content-Type": "application/json"})
         if r.status_code == 401:
-            _cc_cache["token"] = None
+            _cc_cache.pop(shop, None)
         if r.status_code in (429, 500, 502, 503, 504):
             await asyncio.sleep(2 + attempt * 2)
             continue
@@ -215,7 +261,21 @@ async def status() -> dict:
                           else "client credentials")
     except Exception as e:  # noqa: BLE001
         info["error"] = str(e)[:300]
+    if config.SHOPIFY2_SHOP and current() == MAIN:
+        two = {"key": SECOND, "label": config.SHOPIFY2_NAME, "shop": config.SHOPIFY2_SHOP, "connected": False, "error": None}
+        try:
+            with use(SECOND):
+                d2 = await graphql("{ shop { name myshopifyDomain } }")
+            two["connected"], two["shop_name"] = True, d2["shop"]["name"]
+        except Exception as e:  # noqa: BLE001
+            two["error"] = str(e)[:300]
+        info["second"] = two
     return info
+
+
+@router.get("/shops")
+async def list_shops(_: dict = Depends(get_current_user)):
+    return {"shops": shops()}
 
 
 @router.get("/install")

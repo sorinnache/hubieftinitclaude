@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from . import audit, profit
+from . import audit, shopify, profit
 from .auth import get_current_user, require_admin
 from .db import get_db, new_id, now_iso
 from .stock import _title, _variant, move
@@ -113,8 +113,8 @@ async def _case_of_order(order: dict) -> Optional[dict]:
     e un retur de la client, nu un colet refuzat — nu se readaugă în stoc."""
     db = get_db()
     n = (order.get("name") or "").lstrip("#")
-    if not n:
-        return None
+    if not n or (order.get("shop") or shopify.MAIN) != shopify.MAIN:
+        return None  # cererile de retur/service sunt (deocamdată) doar pentru magazinul principal
     best = None
     for coll, typ in (("returns", "return"), ("service_requests", "service")):
         async for d in db[coll].find({"order_number": {"$in": [n, "#" + n]}, "deleted": {"$ne": True}},
