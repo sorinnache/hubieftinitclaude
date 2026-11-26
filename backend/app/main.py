@@ -7,7 +7,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import admin, auth, cases, config, dashboard, deliveries, depot, public, refused, shipments, profit, saft, shopify, stock, stock_reports, stock_suppliers, trendyol
+from . import admin, auth, cases, config, dashboard, forecast, deliveries, depot, public, refused, shipments, profit, saft, shopify, stock, stock_reports, stock_suppliers, trendyol
 from .db import ensure_indexes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -54,6 +54,7 @@ api.include_router(dashboard.router)
 api.include_router(saft.router)
 api.include_router(stock.router)
 api.include_router(trendyol.router)
+api.include_router(forecast.router)
 
 
 @api.get("/health")

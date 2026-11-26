@@ -362,7 +362,7 @@ function StockList({ summary, onChanged, goInventory }) {
   );
 }
 
-function ProductPicker({ onPick, exclude = [], placeholder = "Caută produsul…", allowBundles = false }) {
+export function ProductPicker({ onPick, exclude = [], placeholder = "Caută produsul…", allowBundles = false }) {
   const [items] = useItems("all");
   const [q, setQ] = useState("");
   const res = useMemo(() => {
