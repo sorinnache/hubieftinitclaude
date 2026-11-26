@@ -12,8 +12,16 @@ export function useEmbed() {
   return embed;
 }
 
+/** Site-ul de pe care vine clientul: /retur?site=stimul → formular pe brandul STIMUL. */
+export function useSite() {
+  const key = new URLSearchParams(window.location.search).get("site") || "";
+  const [site, setSite] = useState({ key, name: key ? "" : "IEFTINIT.RO", main: !key });
+  useEffect(() => { if (key) api(`/public/site?shop=${encodeURIComponent(key)}`).then(setSite).catch(() => setSite({ key: "", name: "IEFTINIT.RO", main: true })); }, [key]);
+  return site;
+}
+
 /** Layout formular public: pași sus, conținut cu scroll intern, butoane mereu vizibile jos. */
-export function PublicShell({ title, steps, step, embed, children, actions, done }) {
+export function PublicShell({ title, steps, step, embed, children, actions, done, site }) {
   const contentRef = useRef(null);
   useEffect(() => {
     contentRef.current?.scrollTo?.({ top: 0 });
@@ -27,7 +35,9 @@ export function PublicShell({ title, steps, step, embed, children, actions, done
       {!embed && (
         <header className="shrink-0 border-b border-slate-200 bg-white">
           <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 py-4 sm:px-6">
-            <img src="/ieftinit-logo.png" alt="IEFTINIT.RO" className="h-9 w-auto" />
+            {site && !site.main
+              ? <div className="text-xl font-extrabold tracking-tight text-slate-900">{site.name}</div>
+              : <img src="/ieftinit-logo.png" alt="IEFTINIT.RO" className="h-9 w-auto" />}
             <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{title}</div>
           </div>
         </header>
@@ -90,7 +100,7 @@ export function ErrorBox({ children }) {
   return <div className="mt-4 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-700 ring-1 ring-red-100">{children}</div>;
 }
 
-export function OrderLookup({ onFound, intro }) {
+export function OrderLookup({ onFound, intro, site }) {
   const [order, setOrder] = useState("");
   const [ident, setIdent] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,6 +112,7 @@ export function OrderLookup({ onFound, intro }) {
     try {
       const id = ident.trim();
       const p = new URLSearchParams(id.includes("@") ? { email: id } : { phone: id });
+      if (site?.key && !site.main) p.set("shop", site.key);
       const data = await api(`/public/order/${encodeURIComponent(order.trim().replace(/^#/, ""))}?${p}`);
       onFound(data, id);
     } catch (e) {

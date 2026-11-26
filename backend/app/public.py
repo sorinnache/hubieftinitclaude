@@ -31,12 +31,13 @@ def _rate_limit(request: Request, bucket: str, limit: int, window: int = 600):
     _hits[key] = lst
 
 
-async def _verified_order(order_number: str, identity: str) -> dict:
+async def _verified_order(order_number: str, identity: str, shop: Optional[str] = None) -> dict:
     identity = (identity or "").strip()
     if not identity:
         raise HTTPException(400, "Introdu telefonul (sau emailul) folosit la comandă")
     try:
-        order = await shopify.get_order(order_number)
+        with shopify.use(shopify.valid(shop)):
+            order = await shopify.get_order(order_number)
     except Exception as e:  # noqa: BLE001
         log.error("Shopify lookup: %s", e)
         raise HTTPException(503, "Nu putem verifica comanda acum. Te rugăm să reîncerci în câteva minute.")
@@ -47,10 +48,18 @@ async def _verified_order(order_number: str, identity: str) -> dict:
     return order
 
 
+@router.get("/site")
+async def site_info(shop: Optional[str] = None):
+    """Numele site-ului pentru antetul formularului public (?site=stimul)."""
+    k = shopify.valid(shop)
+    return {"key": k, "name": shopify.site_name(k), "main": k == shopify.MAIN}
+
+
 @router.get("/order/{order_number}")
-async def lookup_order(order_number: str, request: Request, phone: Optional[str] = None, email: Optional[str] = None):
+async def lookup_order(order_number: str, request: Request, phone: Optional[str] = None, email: Optional[str] = None,
+                       shop: Optional[str] = None):
     _rate_limit(request, "lookup", 30)
-    order = await _verified_order(order_number, phone or email or "")
+    order = await _verified_order(order_number, phone or email or "", shop)
     ship = order.get("shipping_address") or {}
     return {
         "order_number": order["order_number"],
@@ -135,6 +144,7 @@ class ReturnSubmit(BaseModel):
     bank: Optional[str] = ""
     file_ids: list[str] = []
     accepted_terms: bool
+    shop: Optional[str] = None  # site-ul de pe care vine clientul (formular ?site=stimul)
 
 
 @router.post("/returns")
@@ -147,12 +157,13 @@ async def submit_return(body: ReturnSubmit, request: Request):
         raise HTTPException(400, "IBAN invalid. Un IBAN românesc are 24 de caractere și începe cu RO.")
     if not body.reason.strip():
         raise HTTPException(400, "Spune-ne motivul returului")
-    order = await _verified_order(body.order_number, body.identity)
+    shop = shopify.valid(body.shop)
+    order = await _verified_order(body.order_number, body.identity, shop)
     items = _pick_items(order, body.items)
     rid = new_id()
     now = now_iso()
     doc = {
-        "id": rid, "order_number": normalize_order_number(order["order_number"]), "order_id": order["id"],
+        "id": rid, "order_number": normalize_order_number(order["order_number"]), "order_id": order["id"], "shop": shop,
         "customer_name": body.customer_name.strip(), "email": str(body.email).lower(), "phone": body.phone.strip(),
         "items": items, "reason": body.reason.strip(), "customer_notes": (body.notes or "").strip(),
         "return_type": body.return_type, "iban": iban if body.return_type == "refund" else "",
@@ -165,10 +176,12 @@ async def submit_return(body: ReturnSubmit, request: Request):
     await _link_files(body.file_ids, "return", rid)
     await audit.log(resource_type="return", resource_id=rid, action="created", actor_name=doc["customer_name"],
                     details={"number": number, "order_number": doc["order_number"], "via": "formular online",
-                             "return_type": body.return_type, "items": [f"{i['quantity']} × {i['title']}" for i in items]},
+                             "site": shopify.site_name(shop), "return_type": body.return_type, "items": [f"{i['quantity']} × {i['title']}" for i in items]},
                     ip=audit.client_ip(request))
-    subj, html = emails.return_received(number, doc["customer_name"], doc["order_number"])
-    if await emails.send(doc["email"], subj, html):
+    with shopify.use(shop):
+        subj, html = emails.return_received(number, doc["customer_name"], doc["order_number"])
+        sent = await emails.send(doc["email"], subj, html)
+    if sent:
         await audit.log(resource_type="return", resource_id=rid, action="email_sent",
                         details={"to": doc["email"], "subject": subj})
     return {"id": rid, "return_number": number}

@@ -235,9 +235,11 @@ def build_router(kind: str) -> APIRouter:
     @r.get("")
     async def list_items(q: Optional[str] = None, status_id: Optional[str] = None, priority: Optional[str] = None,
                          type: Optional[str] = None, open_only: bool = False, deleted: bool = False,
-                         _: dict = Depends(get_current_user)):
+                         shop: Optional[str] = None, _: dict = Depends(get_current_user)):
         db = get_db()
         query: dict[str, Any] = {"deleted": True} if deleted else {"deleted": {"$ne": True}}
+        if shop:
+            query.update(shopify.shop_filter(shop))
         statuses = await _status_map(kind)
         if status_id:
             query["status_id"] = status_id
@@ -305,7 +307,9 @@ def build_router(kind: str) -> APIRouter:
                                            {"_id": 0}).sort("created_at", 1).to_list(500)
         doc["notes"] = await db.notes.find({"ref_type": kind, "ref_id": item_id}, {"_id": 0}).sort("created_at", 1).to_list(1000)
         doc["history"] = await audit.history(kind, item_id)
-        doc["shopify_admin_url"] = shopify.admin_order_url(doc.get("shopify_order"))
+        doc["shop"] = doc.get("shop") or shopify.MAIN
+        doc["site_name"] = shopify.site_name(doc["shop"])
+        doc["shopify_admin_url"] = shopify.admin_order_url(doc.get("shopify_order"), doc["shop"])
         if kind == "return":
             doc["shipments"] = await db.shipments.find({"ref_type": "return", "ref_id": item_id},
                                                        {"_id": 0, "label_path": 0}).sort("created_at", -1).to_list(50)
@@ -432,7 +436,8 @@ def build_router(kind: str) -> APIRouter:
     async def refresh_order(item_id: str, request: Request, user: dict = Depends(get_current_user)):
         cur = await _get(item_id)
         try:
-            order = await shopify.get_order(cur["order_number"])
+            with shopify.use(shopify.valid(cur.get("shop"))):
+                order = await shopify.get_order(cur["order_number"])
         except Exception as e:  # noqa: BLE001
             raise HTTPException(502, f"Shopify: {e}")
         if not order:

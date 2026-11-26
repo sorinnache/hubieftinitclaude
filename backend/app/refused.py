@@ -113,11 +113,13 @@ async def _case_of_order(order: dict) -> Optional[dict]:
     e un retur de la client, nu un colet refuzat — nu se readaugă în stoc."""
     db = get_db()
     n = (order.get("name") or "").lstrip("#")
-    if not n or (order.get("shop") or shopify.MAIN) != shopify.MAIN:
-        return None  # cererile de retur/service sunt (deocamdată) doar pentru magazinul principal
+    if not n:
+        return None
+    shop = order.get("shop") or shopify.MAIN
     best = None
     for coll, typ in (("returns", "return"), ("service_requests", "service")):
-        async for d in db[coll].find({"order_number": {"$in": [n, "#" + n]}, "deleted": {"$ne": True}},
+        async for d in db[coll].find({"order_number": {"$in": [n, "#" + n]}, "deleted": {"$ne": True},
+                                      **shopify.shop_filter(shop)},
                                      {"_id": 0, "shopify_order": 0}).sort("created_at", -1).limit(1):
             if not best or d.get("created_at", "") > best["doc"].get("created_at", ""):
                 best = {"type": typ, "doc": d, "awb": None, "shipment": None}

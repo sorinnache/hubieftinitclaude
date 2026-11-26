@@ -3,9 +3,13 @@ import asyncio
 import html
 import logging
 
-from . import config
+from . import config, shopify
 
 log = logging.getLogger("email")
+
+
+def _second() -> bool:
+    return shopify.current() == shopify.SECOND
 
 
 async def send(to: str, subject: str, body_html: str) -> bool:
@@ -14,9 +18,14 @@ async def send(to: str, subject: str, body_html: str) -> bool:
         return False
     import resend
     resend.api_key = config.RESEND_API_KEY
-    params = {"from": config.SENDER_EMAIL, "to": [to], "subject": subject, "html": body_html}
-    if config.REPLY_TO:
-        params["reply_to"] = config.REPLY_TO
+    sender, reply = config.SENDER_EMAIL, config.REPLY_TO
+    if _second():  # emailurile pentru clienții celui de-al doilea site
+        addr = config.SENDER_EMAIL.split("<")[-1].rstrip(">").strip()
+        sender = config.SENDER_EMAIL2 or f"{shopify.site_name()} <{addr}>"
+        reply = config.REPLY_TO2 or reply
+    params = {"from": sender, "to": [to], "subject": subject, "html": body_html}
+    if reply:
+        params["reply_to"] = reply
     try:
         await asyncio.to_thread(resend.Emails.send, params)
         return True
@@ -26,13 +35,14 @@ async def send(to: str, subject: str, body_html: str) -> bool:
 
 
 def _layout(title: str, inner: str) -> str:
+    site = shopify.site_name()
     return f"""<!DOCTYPE html><html><body style="font-family:Arial,sans-serif;background:#f4f4f5;padding:24px;margin:0">
 <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#fff;border-radius:12px;border:1px solid #e4e4e7">
 <tr><td style="padding:28px 32px 12px;border-bottom:3px solid #E91E63">
-<div style="font-weight:800;font-size:18px;color:#0f172a">IEFTINIT.RO</div>
+<div style="font-weight:800;font-size:18px;color:#0f172a">{site}</div>
 <h1 style="margin:8px 0 0;font-size:20px;color:#0f172a">{title}</h1></td></tr>
 <tr><td style="padding:24px 32px;color:#334155;font-size:14px;line-height:1.6">{inner}</td></tr>
-<tr><td style="padding:14px 32px;background:#fafafa;font-size:12px;color:#71717a;text-align:center;border-radius:0 0 12px 12px">IEFTINIT.RO · Echipa Suport Clienți</td></tr>
+<tr><td style="padding:14px 32px;background:#fafafa;font-size:12px;color:#71717a;text-align:center;border-radius:0 0 12px 12px">{site} · Echipa Suport Clienți</td></tr>
 </table></body></html>"""
 
 

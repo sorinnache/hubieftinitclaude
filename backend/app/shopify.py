@@ -61,6 +61,15 @@ def use(key: str):
         _cur.reset(tok)
 
 
+def site_name(key: Optional[str] = None) -> str:
+    """Numele afișat clienților (formular, emailuri): IEFTINIT.RO / STIMUL.RO."""
+    return config.SHOPIFY2_SITE if (key or current()) == SECOND else config.SHOPIFY_SITE
+
+
+def valid(key: Optional[str]) -> str:
+    return key if key in shop_keys() else MAIN
+
+
 def shop_filter(key: Optional[str]) -> dict:
     """Filtru Mongo pe site. Înregistrările vechi, fără câmpul `shop`, țin de magazinul principal."""
     if not key:
@@ -239,6 +248,10 @@ def identity_matches(order: dict, phone: str | None = None, email: str | None = 
 def admin_order_url(order: dict | None, shop: str | None = None) -> Optional[str]:
     if not order or not order.get("id"):
         return None
+    if shop == SECOND:
+        shop = config.SHOPIFY2_SHOP
+    elif shop == MAIN:
+        shop = None
     store = (shop or config.SHOPIFY_SHOP or "").replace(".myshopify.com", "")
     if not store:
         return None

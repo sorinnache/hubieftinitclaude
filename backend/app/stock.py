@@ -598,7 +598,8 @@ async def restock_return(ret: dict, actor: dict | None) -> list[dict]:
     if any(not (i.get("variant_id") or lines.get(str(i.get("line_item_id")))) for i in ret.get("items", [])
            if i.get("product_id")):
         try:  # comandă veche — o cerem din Shopify ca să aflăm variantele
-            fresh = await shopify.get_order(ret["order_number"])
+            with shopify.use(shopify.valid(ret.get("shop"))):
+                fresh = await shopify.get_order(ret["order_number"])
             for li in (fresh or {}).get("line_items", []):
                 if li.get("variant_id"):
                     lines.setdefault(str(li["id"]), li["variant_id"])

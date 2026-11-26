@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from . import audit, emails, gls, storage
+from . import audit, emails, gls, storage, shopify
 from .auth import get_current_user, require_admin
 from .db import get_db, new_id, now_iso
 
@@ -150,9 +150,11 @@ async def create_pickup(return_id: str, body: PickupBody, request: Request, user
                     details={"awb": res["awb"], "pickup_date": doc["pickup_date"], "address": p,
                              "parcel_count": body.parcel_count}, ip=audit.client_ip(request))
     if body.notify_customer and ret.get("email"):
-        subj, html = emails.pickup_scheduled(ret["return_number"], ret.get("customer_name", ""), res["awb"],
-                                             pdate.strftime("%d.%m.%Y"))
-        if await emails.send(ret["email"], subj, html):
+        with shopify.use(shopify.valid(ret.get("shop"))):
+            subj, html = emails.pickup_scheduled(ret["return_number"], ret.get("customer_name", ""), res["awb"],
+                                                 pdate.strftime("%d.%m.%Y"))
+            sent = await emails.send(ret["email"], subj, html)
+        if sent:
             await audit.log(resource_type="return", resource_id=return_id, action="email_sent",
                             details={"to": ret["email"], "subject": subj})
     doc.pop("label_path", None)
@@ -219,8 +221,10 @@ async def create_exchange(return_id: str, body: ExchangeBody, request: Request, 
                     details={"awb": res["awb"], "address": c, "items": [f"{i.qty} × {i.title or i.variant_id}" for i in items],
                              "stock": bool(moved)}, ip=audit.client_ip(request))
     if body.notify_customer and ret.get("email"):
-        subj, html = emails.exchange_sent(ret["return_number"], ret.get("customer_name", ""), res["awb"])
-        if await emails.send(ret["email"], subj, html):
+        with shopify.use(shopify.valid(ret.get("shop"))):
+            subj, html = emails.exchange_sent(ret["return_number"], ret.get("customer_name", ""), res["awb"])
+            sent = await emails.send(ret["email"], subj, html)
+        if sent:
             await audit.log(resource_type="return", resource_id=return_id, action="email_sent",
                             details={"to": ret["email"], "subject": subj})
     doc.pop("label_path", None)

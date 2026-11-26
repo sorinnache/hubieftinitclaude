@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Search, List, LayoutGrid, Inbox, ExternalLink, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
+import { useShops } from "./Stock";
 import { fmtAgo, fmtDateTime, PRIORITIES, PRIORITY_COLORS, RETURN_TYPES, SHIP_STATUS, daysSince } from "../lib/format";
 import { Button, Card, Empty, Input, PageLoader, Pill, Select, StatusBadge, cx, useToast } from "../components/ui";
 
@@ -29,6 +30,8 @@ export default function CaseList({ kind }) {
   const [type, setType] = useState("");
   const [priority, setPriority] = useState("");
   const [openOnly, setOpenOnly] = useState(false);
+  const [shop, setShop] = useState("");
+  const shops = useShops();
   const [view, setView] = useState(() => load(`view-${kind}`, "list"));
   const [refreshing, setRefreshing] = useState(false);
 
@@ -47,13 +50,14 @@ export default function CaseList({ kind }) {
     if (type) p.set("type", type);
     if (priority) p.set("priority", priority);
     if (openOnly) p.set("open_only", "true");
+    if (shop) p.set("shop", shop);
     try {
       setItems(await api(`${c.api}?${p}`));
     } catch (e) {
       toast.error(e.message);
       setItems([]);
     }
-  }, [c.api, q, status, type, priority, openOnly]); // eslint-disable-line
+  }, [c.api, q, status, type, priority, openOnly, shop]); // eslint-disable-line
 
   useEffect(() => {
     const t = setTimeout(fetchItems, q ? 300 : 0);
@@ -131,6 +135,12 @@ export default function CaseList({ kind }) {
               </>
             )}
           </Select>
+          {kind === "return" && shops.length > 1 && (
+            <Select value={shop} onChange={(e) => setShop(e.target.value)} className="md:w-40">
+              <option value="">Toate site-urile</option>
+              {shops.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+            </Select>
+          )}
           <Select value={priority} onChange={(e) => setPriority(e.target.value)} className="md:w-40">
             <option value="">Toate prioritățile</option>
             {Object.entries(PRIORITIES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -224,7 +234,7 @@ function ListView({ kind, items, onOpen }) {
               {items.map((it) => (
                 <tr key={it.id} onClick={() => onOpen(it.id)} className="cursor-pointer hover:bg-slate-50">
                   <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold">{it[c.num]}</td>
-                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">#{it.order_number}</td>
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">#{it.order_number}{it.shop && it.shop !== "ieftinit" && <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wider text-emerald-800">{it.shop}</span>}</td>
                   <td className="px-4 py-3">
                     <div className="font-medium">{it.customer_name}</div>
                     <div className="font-mono text-xs text-slate-500">{it.phone || "—"}</div>
@@ -289,7 +299,7 @@ function Kanban({ kind, items, statuses, onMove }) {
                   <div className="mt-1.5 text-sm font-medium">{it.customer_name}</div>
                   <div className="mt-0.5 truncate text-xs text-slate-500">{(it.items || [])[0]?.title}</div>
                   <div className="mt-2 flex items-center justify-between text-xs">
-                    <span className="text-slate-500">#{it.order_number}</span>
+                    <span className="text-slate-500">#{it.order_number}{it.shop && it.shop !== "ieftinit" && <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wider text-emerald-800">{it.shop}</span>}</span>
                     <span className="text-slate-500">{kind === "return" ? RETURN_TYPES[it.return_type] : it.problem_type?.name}</span>
                   </div>
                   {it.shipment && <div className="mt-2"><ShipCell s={it.shipment} /></div>}

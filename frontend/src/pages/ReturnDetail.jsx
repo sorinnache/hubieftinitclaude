@@ -38,7 +38,7 @@ export default function ReturnDetail() {
 
   return (
     <div>
-      <PrintTitle title="Fișă retur" number={item.return_number} />
+      <PrintTitle title="Fișă retur" number={item.return_number} site={item.site_name} />
       <DetailHeader
         kind="return" item={item} onReload={load} number={item.return_number} statuses={statuses} onPatch={patch}
         backTo="/retururi" backLabel="Toate retururile"

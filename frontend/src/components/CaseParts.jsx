@@ -149,6 +149,7 @@ export function CustomerCard({ item, onPatch }) {
         <div className="my-2 border-t border-slate-100" />
         <Row label="Comandă">
           <span className="font-mono">#{item.order_number}</span>
+          {item.shop && item.shop !== "ieftinit" && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800">{item.site_name || item.shop}</span>}
           {item.shopify_admin_url && (
             <a href={item.shopify_admin_url} target="_blank" rel="noreferrer" className="no-print ml-2 inline-flex items-center gap-1 text-xs text-brand hover:underline">
               Deschide în Shopify <ExternalLink className="h-3 w-3" />
@@ -399,10 +400,10 @@ export function ConsentCard({ consent }) {
   );
 }
 
-export function PrintTitle({ title, number }) {
+export function PrintTitle({ title, number, site }) {
   return (
     <div className="hidden print:block mb-4 border-b pb-3">
-      <div className="text-xs">IEFTINIT.RO · {title}</div>
+      <div className="text-xs">{site || "IEFTINIT.RO"} · {title}</div>
       <div className="font-mono text-xl font-bold">{number}</div>
       <div className="text-xs">Fișă generată la {fmtDateTime(new Date().toISOString())}</div>
     </div>

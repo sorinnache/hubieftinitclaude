@@ -47,6 +47,11 @@ GLS_COUNTRY = env("GLS_COUNTRY", "ro").lower()
 RESEND_API_KEY = env("RESEND_API_KEY")
 SENDER_EMAIL = env("SENDER_EMAIL", "IEFTINIT.RO <retururi@ieftinit.ro>")
 REPLY_TO = env("REPLY_TO")
+# al doilea magazin: expeditor propriu (domeniul trebuie verificat în Resend); gol = se folosește cel principal
+SENDER_EMAIL2 = env("SENDER_EMAIL2")
+REPLY_TO2 = env("REPLY_TO2")
+SHOPIFY_SITE = env("SHOPIFY_SITE", "IEFTINIT.RO")
+SHOPIFY2_SITE = env("SHOPIFY2_SITE", "STIMUL.RO")
 
 # Pagini publice: domenii care au voie să afișeze formularele în iframe
 FRAME_ANCESTORS = env(

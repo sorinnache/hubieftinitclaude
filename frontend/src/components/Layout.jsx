@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { RotateCcw, Wrench, History, Settings, LogOut, Menu, X, ExternalLink, Boxes, TrendingUp, Truck, Warehouse, LayoutDashboard, Flame } from "lucide-react";
+import { RotateCcw, Wrench, History, Settings, LogOut, Menu, X, ExternalLink, Boxes, TrendingUp, Truck, Warehouse, LayoutDashboard } from "lucide-react";
+import { useShops } from "../pages/Stock";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
 import { cx } from "./ui";
@@ -26,6 +27,7 @@ function NavItem({ to, icon: Icon, children, count, end }) {
 
 export default function Layout({ children }) {
   const { user, logout, isAdmin } = useAuth();
+  const shops = useShops();
   const [open, setOpen] = useState(false);
   const [counts, setCounts] = useState({ return: 0, service: 0 });
   const loc = useLocation();
@@ -70,14 +72,16 @@ export default function Layout({ children }) {
         <a href="/retur" target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100">
           <ExternalLink className="h-4 w-4" /> Formular retur
         </a>
+        {shops.slice(1).map((x) => (
+          <a key={x.key} href={`/retur?site=${x.key}`} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100">
+            <ExternalLink className="h-4 w-4" /> Formular retur {x.label}
+          </a>
+        ))}
         <a href="/service/public" target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100">
           <ExternalLink className="h-4 w-4" /> Formular service
         </a>
       </div>
       <div className="border-t border-slate-100 p-3">
-        <a href="/black-friday" className="bf-btn mb-2 flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-black uppercase tracking-widest">
-          <Flame className="h-4 w-4" /> Black Friday
-        </a>
         <div className="flex items-center gap-3 rounded-lg px-2 py-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand">
             {(user?.name || "?").slice(0, 1).toUpperCase()}

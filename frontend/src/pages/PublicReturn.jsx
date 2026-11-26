@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { customerName } from "../lib/format";
 import { cx } from "../components/ui";
 import {
-  ErrorBox, F, FileUploader, NavButtons, OrderLookup, ProductPicker, PublicShell, StepCard, Success, areaCls, fieldCls, useEmbed,
+  ErrorBox, F, FileUploader, NavButtons, OrderLookup, ProductPicker, PublicShell, StepCard, Success, areaCls, fieldCls, useEmbed, useSite,
 } from "../components/PublicShell";
 
 const STEPS = ["Comandă", "Produse", "Detalii", "Rambursare"];
@@ -16,6 +16,7 @@ const TYPES = [
 
 export default function PublicReturn() {
   const embed = useEmbed();
+  const site = useSite();
   const [step, setStep] = useState(0);
   const [order, setOrder] = useState(null);
   const [identity, setIdentity] = useState("");
@@ -44,7 +45,7 @@ export default function PublicReturn() {
       const r = await api("/public/returns", {
         method: "POST",
         body: {
-          order_number: order.order_number, identity, ...f, iban: ibanClean,
+          order_number: order.order_number, identity, ...f, iban: ibanClean, shop: site.main ? null : site.key,
           items: Object.entries(sel).filter(([, v]) => v.qty > 0).map(([id, v]) => ({ line_item_id: id, quantity: v.qty, reason: v.reason || "" })),
           file_ids: files.map((x) => x.id),
         },
@@ -57,13 +58,13 @@ export default function PublicReturn() {
     }
   };
 
-  if (done) return <PublicShell title="Formular retur" steps={STEPS} step={4} embed={embed} done><Success number={done.return_number} email={f.email} kind="return" embed={embed} /></PublicShell>;
+  if (done) return <PublicShell site={site} title="Formular retur" steps={STEPS} step={4} embed={embed} done><Success number={done.return_number} email={f.email} kind="return" embed={embed} /></PublicShell>;
 
   return (
-    <PublicShell title="Formular retur" steps={STEPS} step={step} embed={embed}
+    <PublicShell site={site} title="Formular retur" steps={STEPS} step={step} embed={embed}
       actions={step > 0 && <NavButtons step={step} setStep={setStep} canNext={!!can} last={step === 3} busy={busy} onNext={step === 3 ? submit : undefined} />}>
       {step === 0 && (
-        <OrderLookup intro="Introdu numărul comenzii și telefonul cu care ai comandat. Completăm noi restul datelor."
+        <OrderLookup site={site} intro="Introdu numărul comenzii și telefonul cu care ai comandat. Completăm noi restul datelor."
           onFound={(o, id) => {
             setOrder(o); setIdentity(id); setSel({});
             setF((x) => ({ ...x, customer_name: x.customer_name || customerName(o), email: x.email || o.email || "", phone: x.phone || id }));
@@ -117,7 +118,7 @@ export default function PublicReturn() {
           <label className="mt-5 flex cursor-pointer items-start gap-3">
             <input type="checkbox" className="mt-0.5 h-4 w-4 accent-brand" checked={f.accepted_terms} onChange={(e) => setF({ ...f, accepted_terms: e.target.checked })} />
             <span className="text-xs leading-relaxed text-slate-600">
-              Sunt de acord cu politica de retur IEFTINIT.RO și confirm că produsul va fi returnat cu toate accesoriile primite.
+              Sunt de acord cu politica de retur {site.name || "IEFTINIT.RO"} și confirm că produsul va fi returnat cu toate accesoriile primite.
             </span>
           </label>
           <ErrorBox>{err}</ErrorBox>
