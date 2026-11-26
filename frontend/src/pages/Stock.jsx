@@ -123,9 +123,12 @@ function TrendyolTab() {
   const [busy, setBusy] = useState(false);
   const load = () => api("/trendyol/products").then(setD).catch((e) => toast.error(e.message));
   useEffect(() => { load(); }, []); // eslint-disable-line
-  const link = async (key, variant_id) => {
+  const guess = (p) => { const m = `${p.stock_code || ""} ${p.barcode || ""}`.match(/(\d+)\s*X\s*\d/i); return m ? Math.max(1, parseInt(m[1], 10)) : 1; };
+  const [packs, setPacks] = useState({});
+  const packOf = (p) => packs[p.key] ?? p.pack_qty ?? guess(p);
+  const link = async (key, variant_id, pack_qty = 1) => {
     try {
-      const r = await api(`/trendyol/products/${encodeURIComponent(key)}`, { method: "PUT", body: { variant_id } });
+      const r = await api(`/trendyol/products/${encodeURIComponent(key)}`, { method: "PUT", body: { variant_id, pack_qty: Math.max(1, parseInt(pack_qty, 10) || 1) } });
       toast.success(variant_id ? `Legat. ${r.reprocessed} comenzi Trendyol au fost recalculate.` : "Legătura a fost ștearsă.");
       setEdit(null); load();
     } catch (e) { toast.error(e.message); }
@@ -172,7 +175,7 @@ function TrendyolTab() {
                 <div className="w-full sm:w-[420px]">
                   {edit === p.key ? (
                     <div className="flex items-start gap-2">
-                      <div className="flex-1"><ProductPicker placeholder="Caută produsul din stoc…" onPick={(r) => link(p.key, r.variant_id)} /></div>
+                      <div className="flex-1"><ProductPicker placeholder="Caută produsul din stoc…" onPick={(r) => link(p.key, r.variant_id, packOf(p))} /></div>
                       <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Renunță</Button>
                     </div>
                   ) : p.variant ? (
@@ -182,6 +185,13 @@ function TrendyolTab() {
                         <div className="truncate">{productName(p.variant)}</div>
                         <div className="text-xs text-slate-500">SKU {p.variant.sku || "—"} · în depozit {p.variant.on_hand}{p.auto ? " · legat automat" : ""}</div>
                       </div>
+                      <label className="flex shrink-0 items-center gap-1 text-xs text-slate-500" title="Câte bucăți din produsul din stoc scade o unitate vândută pe Trendyol (ex. set de 10 pungi = 10)">
+                        scade
+                        <Input type="number" min={1} className="h-8 w-16 text-right" value={packOf(p)}
+                          onChange={(e) => setPacks({ ...packs, [p.key]: e.target.value })} />
+                        buc
+                      </label>
+                      {String(packOf(p)) !== String(p.pack_qty ?? 1) && <Button size="sm" onClick={() => link(p.key, p.variant_id, packOf(p))}>Salvează</Button>}
                       <Button size="sm" variant="ghost" onClick={() => setEdit(p.key)}>Schimbă</Button>
                     </div>
                   ) : <Button size="sm" onClick={() => setEdit(p.key)}>Leagă de un produs din stoc</Button>}

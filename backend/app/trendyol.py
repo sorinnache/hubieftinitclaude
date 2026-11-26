@@ -63,14 +63,15 @@ async def _set(**f):
 
 
 # ------------------------------------------------------------------ legarea produselor
-async def _resolve(line: dict, cache: dict) -> Optional[str]:
-    """Produsul din Trendyol → produsul din stocul hub-ului: legare manuală, apoi cod de bare, apoi SKU."""
+async def _resolve(line: dict, cache: dict) -> tuple[Optional[str], int]:
+    """Produsul din Trendyol → (produsul din stocul hub-ului, câte bucăți din el conține o unitate vândută).
+    Legare manuală, apoi cod de bare, apoi SKU. Ex.: „set 10 pungi” = 10 buc din produsul de bază."""
     db = get_db()
     bc = str(line.get("barcode") or "").strip()
     sc = str(line.get("stockCode") or "").strip()
     k = bc or sc
     if not k:
-        return None
+        return None, 1
     if k in cache:
         return cache[k]
     doc = await db.trendyol_products.find_one({"key": k}, {"_id": 0})
@@ -84,8 +85,8 @@ async def _resolve(line: dict, cache: dict) -> Optional[str]:
     await db.trendyol_products.update_one({"key": k}, {"$set": {
         "key": k, "barcode": bc, "stock_code": sc, "name": line.get("productName") or "", "last_seen": now_iso(),
         **({"variant_id": vid, "auto": True} if auto else {})}}, upsert=True)
-    cache[k] = vid
-    return vid
+    cache[k] = (vid, max(1, int((doc or {}).get("pack_qty") or 1)))
+    return cache[k]
 
 
 # ------------------------------------------------------------------ un colet (package) din Trendyol
@@ -110,9 +111,11 @@ async def process(pkg: dict, stock_settings: dict, start_at: str, cache: dict) -
         qty = int(li.get("quantity") or 0)
         if qty <= 0:
             continue
-        vid = await _resolve(li, cache)
+        sold = qty
+        vid, pack = await _resolve(li, cache)
+        qty = sold * pack  # bucăți din produsul de bază (un set de 10 pungi vândut = 10 buc)
         unmapped += 0 if vid else 1
-        gross = float(li.get("lineGrossAmount") or 0) or float(li.get("lineUnitPrice") or 0) * qty
+        gross = float(li.get("lineGrossAmount") or 0) or float(li.get("lineUnitPrice") or 0) * sold
         net_line = gross - float(li.get("lineSellerDiscount") or 0)  # ce plătește clientul + reducerea suportată de Trendyol
         rate = float(li.get("commission") or 0)
         commission += net_line * rate / 100
@@ -120,7 +123,7 @@ async def process(pkg: dict, stock_settings: dict, start_at: str, cache: dict) -
             vat_rates.append(float(li["vatRate"]))
         row = {"variant_id": vid or "", "qty": qty, "name": li.get("productName") or "", "title": li.get("productName") or "",
                "sku": li.get("stockCode") or li.get("barcode") or "", "line_id": str(li.get("lineId") or ""),
-               "commission_rate": rate}
+               "commission_rate": rate, "sold_qty": sold, "pack_qty": pack}
         items.append(row)
         if not cancelled:
             lines.append(row)
@@ -243,6 +246,7 @@ async def products(_: dict = Depends(get_current_user)):
 
 class LinkBody(BaseModel):
     variant_id: Optional[str] = None
+    pack_qty: int = 1  # câte bucăți din produsul din stoc scade o unitate vândută pe Trendyol
 
 
 @router.put("/products/{key}")
@@ -254,9 +258,10 @@ async def link(key: str, body: LinkBody, request: Request, user: dict = Depends(
     if body.variant_id and not await db.stock_variants.find_one({"variant_id": body.variant_id}, {"_id": 1}):
         raise HTTPException(400, "Produsul din stoc nu există")
     await db.trendyol_products.update_one({"key": key}, {"$set": {"variant_id": body.variant_id or None, "manual": True,
+                                                                  "pack_qty": max(1, min(int(body.pack_qty or 1), 1000)),
                                                                   "auto": False, "linked_by": user["name"], "linked_at": now_iso()}})
     await audit.log(resource_type="stock", resource_id=key, action="stock.trendyol_link", actor=user,
-                    details={"trendyol": doc.get("name"), "variant_id": body.variant_id}, ip=audit.client_ip(request))
+                    details={"trendyol": doc.get("name"), "variant_id": body.variant_id, "pack_qty": body.pack_qty}, ip=audit.client_ip(request))
     # reprocesăm coletele care conțin produsul: rezervările și scăderile din stoc se pun la zi
     ss = await stock.get_settings()
     start_at = (ss.get("shop_start") or {}).get(KEY) or "9999"
