@@ -59,7 +59,7 @@ async def today(_: dict = Depends(get_current_user)):
     q = {"test": {"$ne": True}}
     orders = await db.profit_orders.find({**q, "created_at": {"$gte": _z(start)}}, {"_id": 0}).sort("created_at", -1).to_list(10000)
     yday = await db.profit_orders.find({**q, "created_at": {"$gte": _z(y_start), "$lt": _z(start)}},
-                                       {"_id": 0, "created_at": 1, "total_original": 1, "total": 1, "cancelled": 1}).to_list(10000)
+                                       {"_id": 0, "created_at": 1, "total_original": 1, "total": 1, "cancelled": 1, "shop": 1}).to_list(10000)
     wk = await db.profit_orders.find({**q, "created_at": {"$gte": _z(w_start), "$lt": _z(w_start + timedelta(days=1))}},
                                      {"_id": 0, "created_at": 1, "total_original": 1, "total": 1, "cancelled": 1}).to_list(10000)
 
@@ -70,6 +70,24 @@ async def today(_: dict = Depends(get_current_user)):
     revenue = sum(val(o) for o in live)
     y_live = [o for o in yday if not o.get("cancelled")]
     y_same = [o for o in y_live if _local(o["created_at"]) <= y_now]
+
+    # top surse de comenzi azi (IEFTINIT / STIMUL / TRENDYOL)
+    src = {c["key"]: {"key": c["key"], "label": c["label"], "orders": 0, "revenue": 0.0, "y_orders": 0, "last": None}
+           for c in shopify.channels()}
+    for o in live:
+        k = o.get("shop") or shopify.MAIN
+        e = src.setdefault(k, {"key": k, "label": k.upper(), "orders": 0, "revenue": 0.0, "y_orders": 0, "last": None})
+        e["orders"] += 1
+        e["revenue"] += val(o)
+        e["last"] = max(e["last"] or "", o["created_at"])
+    for o in y_same:
+        k = o.get("shop") or shopify.MAIN
+        if k in src:
+            src[k]["y_orders"] += 1
+    sources = sorted(src.values(), key=lambda e: (-e["orders"], -e["revenue"]))
+    for e in sources:
+        e["revenue"] = round(e["revenue"], 2)
+        e["share"] = round(e["orders"] / len(live) * 100) if live else 0
 
     hours = [{"hour": h, "orders": 0, "revenue": 0.0, "y_orders": 0, "y_revenue": 0.0, "w_orders": 0} for h in range(24)]
     for o in live:
@@ -146,7 +164,7 @@ async def today(_: dict = Depends(get_current_user)):
         "hours": [{**h, "revenue": round(h["revenue"], 2), "y_revenue": round(h["y_revenue"], 2)} for h in hours],
         "best_hour": {"hour": best["hour"], "orders": best["orders"]} if best and best["orders"] else None,
         "last_hour": sum(1 for o in live if _local(o["created_at"]) >= now - timedelta(hours=1)),
-        "top_products": top, "top_counties": top_counties, "feed": feed, "hot": hot,
+        "top_products": top, "top_counties": top_counties, "feed": feed, "hot": hot, "sources": sources,
         "last_order_at": orders[0]["created_at"] if orders else None, "last_sync": st.get("last_sync"),
     }
 

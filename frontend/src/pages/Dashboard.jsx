@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Maximize2, Minimize2, Package, TrendingUp, TrendingDown, MapPin, Zap, Truck, CheckCircle2, ShoppingBag, Flame } from "lucide-react";
+import { Maximize2, Minimize2, Package, TrendingUp, TrendingDown, MapPin, Zap, Truck, CheckCircle2, ShoppingBag, Flame, Trophy } from "lucide-react";
 import { api } from "../lib/api";
 import { cx } from "../components/ui";
 
@@ -255,6 +255,39 @@ export default function Dashboard({ tv = false }) {
               </div>
             </div>
           </div>
+
+          {d.sources?.length > 1 && (
+            <div className={cx(t.card, "mt-4")}>
+              <div className={cx("flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5", t.border)}>
+                <div className={cx("inline-flex items-center gap-2 text-sm font-semibold", t.strong)}><Trophy className="h-4 w-4 text-amber-500" /> Top surse comenzi</div>
+                <div className={cx("text-xs", t.muted)}>comenzile de azi pe fiecare site, în timp real</div>
+              </div>
+              <div className={cx("grid grid-cols-1 gap-3 p-4", d.sources.length >= 3 ? "md:grid-cols-3" : "md:grid-cols-2")}>
+                {d.sources.map((s, i) => (
+                  <div key={s.key} className={cx("relative overflow-hidden rounded-xl p-4 ring-1", i === 0 && s.orders > 0 ? (tv ? "bg-amber-400/10 ring-amber-400/40" : "bg-amber-50 ring-amber-200") : (tv ? "bg-white/[.03] ring-white/10" : "bg-white ring-slate-200"))}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <span className={cx("flex h-8 w-8 items-center justify-center rounded-full text-sm font-black", i === 0 && s.orders > 0 ? "bg-amber-400 text-amber-950" : (tv ? "bg-white/10 text-white/70" : "bg-slate-100 text-slate-500"))}>{i + 1}</span>
+                        <span className={cx("text-base font-bold tracking-wide", t.strong)}>{s.label}</span>
+                      </div>
+                      <span className={cx("text-sm font-semibold tabular", t.muted)}>{s.share}%</span>
+                    </div>
+                    <div className="mt-3 flex items-end justify-between gap-3">
+                      <div><span className={cx("text-3xl font-bold tabular", t.strong, tv && "text-5xl")}>{s.orders}</span> <span className={cx("text-sm", t.muted)}>comenzi</span></div>
+                      <div className={cx("text-right text-sm font-semibold tabular", t.strong)}>{lei(s.revenue)}</div>
+                    </div>
+                    <div className={cx("mt-3 h-2 w-full overflow-hidden rounded-full", tv ? "bg-white/10" : "bg-slate-100")}>
+                      <div className={cx("h-full rounded-full transition-all duration-700", i === 0 ? "bg-amber-400" : "bg-brand/60")} style={{ width: `${s.share}%` }} />
+                    </div>
+                    <div className={cx("mt-2 flex items-center justify-between text-xs", t.muted)}>
+                      <span>{s.y_orders ? <Delta2 now={s.orders} before={s.y_orders} label="vs ieri la ora asta" t={t} /> : "fără comenzi ieri până la ora asta"}</span>
+                      <span>{s.last ? `ultima la ${hm(s.last)}` : "nicio comandă azi"}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {d.hot?.length > 0 && (
             <div className={cx(t.card, "mt-4")}>
