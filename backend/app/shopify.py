@@ -34,6 +34,7 @@ _cc_cache: dict = {}
 # ---------- mai multe magazine ----------
 MAIN = "ieftinit"
 SECOND = "stimul"
+TRENDYOL = "trendyol"  # canal de vânzare (marketplace), nu magazin Shopify
 _cur: contextvars.ContextVar = contextvars.ContextVar("shopify_shop", default=MAIN)
 
 
@@ -45,6 +46,16 @@ def shop_keys() -> list[str]:
 def shops() -> list[dict]:
     return [{"key": MAIN, "label": config.SHOPIFY_NAME}] + (
         [{"key": SECOND, "label": config.SHOPIFY2_NAME}] if config.SHOPIFY2_SHOP else [])
+
+
+def channels() -> list[dict]:
+    """Canalele de vânzare pentru Profit: magazinele Shopify + Trendyol (dacă e conectat)."""
+    ty = bool(config.TRENDYOL_SELLER_ID and config.TRENDYOL_API_KEY and config.TRENDYOL_API_SECRET)
+    return shops() + ([{"key": TRENDYOL, "label": config.TRENDYOL_NAME, "marketplace": True}] if ty else [])
+
+
+def channel_keys() -> list[str]:
+    return [c["key"] for c in channels()]
 
 
 def current() -> str:

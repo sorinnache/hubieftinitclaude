@@ -84,6 +84,11 @@ function Integrations() {
               Shopify — al doilea magazin ({d.shopify.second.label})
             </Check>
           )}
+          {d.trendyol?.configured && (
+            <Check ok={d.trendyol.ok} sub={d.trendyol.error || (d.trendyol.last_sync ? `Seller ${d.trendyol.seller_id} · ultima sincronizare ${new Date(d.trendyol.last_sync).toLocaleString("ro-RO")}${d.trendyol.unmapped ? ` · ${d.trendyol.unmapped} produse nelegate de stoc` : ""}` : "Conectat — prima sincronizare pornește în 1–2 minute")}>
+              Trendyol — preluare comenzi
+            </Check>
+          )}
           <Check ok={d.gls.ok} sub={d.gls.ok ? `Client GLS ${d.gls.client_number}` : d.gls.error || "Lipsesc GLS_USERNAME / GLS_PASSWORD / GLS_CLIENT_NUMBER"}>
             GLS — chemare curier
           </Check>

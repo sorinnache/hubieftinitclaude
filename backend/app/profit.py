@@ -28,7 +28,8 @@ TZ = ZoneInfo("Europe/Bucharest")
 
 DEFAULTS = {
     "vat_payer": True, "vat_rate": 21.0,
-    "vat_rate_by_shop": {"stimul": 11.0},  # cota de TVA a produselor vândute pe celelalte site-uri
+    "vat_rate_by_shop": {"stimul": 11.0, "trendyol": 11.0},
+    "trendyol_shipping_cost": 0.0,  # ce îți reține Trendyol pentru livrare, per colet, fără TVA  # cota de TVA a produselor vândute pe celelalte site-uri
     "tax_regime": "profit",  # profit | micro | none
     "profit_tax_rate": 16.0, "micro_rate": 1.0,
     "parcel_cost": 0.0, "shipping_cost": 0.0, "include_return_pickups": True,
@@ -217,13 +218,13 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     sf = shopify.shop_filter(shop)
     a, b = _month_bounds(period)
     vat = float(s["vat_rate"]) / 100
-    by_shop = s.get("vat_rate_by_shop") or {}
+    by_shop = {**DEFAULTS["vat_rate_by_shop"], **(s.get("vat_rate_by_shop") or {})}
 
     def vat_of(shop_key) -> float:  # cota de TVA a produselor de pe site-ul comenzii
         k_ = shop_key or shopify.MAIN
         return float(by_shop[k_]) / 100 if k_ != shopify.MAIN and by_shop.get(k_) is not None else vat
     payer = bool(s["vat_payer"])
-    revenue_sum, cogs_sum = 0.0, 0.0
+    revenue_sum, cogs_sum, commission_sum = 0.0, 0.0, 0.0
     costs = {v["variant_id"]: v for v in await db.stock_variants.find(
         {}, {"_id": 0, "variant_id": 1, "cost": 1, "cost_history": 1, "product_title": 1, "variant_title": 1, "sku": 1,
              "untracked": 1}).to_list(50000)}
@@ -234,8 +235,9 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     placed = await db.profit_orders.count_documents({"created_at": {"$gte": a, "$lt": b}, "test": {"$ne": True}, **sf})
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "delivered_at": {"$ne": None},
                                           "cancelled": False, "test": {"$ne": True}, **sf},
-                                         {"_id": 0, "total": 1, "lines": 1, "created_at": 1, "shop": 1}):
+                                         {"_id": 0, "total": 1, "lines": 1, "created_at": 1, "shop": 1, "commission": 1}):
         orders_delivered += 1
+        commission_sum += float(o.get("commission") or 0)
         gross += o["total"]
         ov = vat_of(o.get("shop"))
         revenue_sum += o["total"] / (1 + ov) if payer else o["total"]
@@ -258,11 +260,13 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
 
     # (costul produselor se adună pe comandă, ca la neplătitor să primească TVA-ul site-ului ei)
     # colete trimise pentru comenzile plasate în lună (toate, inclusiv cele refuzate ulterior)
-    parcels, shipped_orders = 0, 0
+    parcels, shipped_orders, ty_parcels = 0, 0, 0
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "fulfillments.status": "SUCCESS",
-                                          "test": {"$ne": True}, **sf}, {"_id": 0, "fulfillments": 1}):
+                                          "test": {"$ne": True}, **sf}, {"_id": 0, "fulfillments": 1, "shop": 1}):
         n = sum(1 for f in o["fulfillments"] if f["status"] == "SUCCESS")
         parcels += n
+        if o.get("shop") == shopify.TRENDYOL:
+            ty_parcels += n  # pleacă cu curierul Trendyol, nu pe contul nostru GLS
         shipped_orders += 1 if n else 0
     return_pickups = 0
     if s.get("include_return_pickups") and shop in (None, shopify.MAIN):
@@ -292,10 +296,12 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     k = 1.0 if payer else (1 + vat)  # neplătitor: TVA-ul de la furnizori devine cost
     cogs = cogs_sum
     packing = parcels * parcel_cost * k  # coletare (ambalare) — doar coletele trimise
-    courier = (parcels + return_pickups) * shipping_cost * k  # livrare plătită curierului (+ ridicările de retur)
+    ty_ship = float(s.get("trendyol_shipping_cost") or 0)
+    courier = ((parcels - ty_parcels + return_pickups) * shipping_cost + ty_parcels * ty_ship) * k  # GLS (+ ridicări retur) + livrarea reținută de Trendyol
+    marketplace = commission_sum * k  # comisionul Trendyol pentru comenzile livrate
     ads_cost = ads_total * k
     other = other * k  # „alte costuri” se introduc fără TVA
-    total_costs = cogs + packing + courier + ads_cost + fixed + other
+    total_costs = cogs + packing + courier + marketplace + ads_cost + fixed + other
     pbt = revenue - total_costs
     regime = s["tax_regime"] if not shop else "site"
     if regime == "profit":
@@ -315,7 +321,7 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
         "orders_delivered": orders_delivered, "orders_placed": placed, "aov": r2(gross / orders_delivered) if orders_delivered else 0,
         "parcels": parcels, "shipped_orders": shipped_orders, "return_pickups": return_pickups,
         "parcel_cost": parcel_cost, "shipping_cost": shipping_cost, "cogs": r2(cogs), "packing": r2(packing),
-        "courier": r2(courier), "ads": {k2: r2(v * k) for k2, v in ads.items()},
+        "courier": r2(courier), "marketplace": r2(marketplace), "ty_parcels": ty_parcels, "ty_shipping_cost": ty_ship, "ads": {k2: r2(v * k) for k2, v in ads.items()},
         "ads_total": r2(ads_cost), "fixed": r2(fixed), "fixed_list": fixed_list, "other": r2(other),
         "other_note": inp.get("other_note") or "", "total_costs": r2(total_costs), "profit_before_tax": r2(pbt),
         "tax": r2(tax), "tax_label": tax_label, "net_profit": r2(net),
@@ -325,7 +331,7 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
         "inputs": {k2: inp.get(k2) for k2 in ("ads_facebook", "ads_google", "ads_tiktok", "other_costs", "other_note",
                                               "parcel_cost", "shipping_cost", "fixed_costs", "ads_by_shop")},
         "vat_payer": payer, "vat_rate": (vat_of(shop) if shop else vat) * 100, "vat_rates": {x["key"]: vat_of(x["key"]) * 100 for x in shopify.shops()},
-        "shop": shop, "shops": shopify.shops(),
+        "shop": shop, "shops": shopify.channels(),
         "stock_end": await _stock_end(period) if not shop else None,
     }
     return out
@@ -374,11 +380,11 @@ async def summary(months: int = 12, shop: Optional[str] = None, _: dict = Depend
     s = await get_settings()
     start = s["backfill_from"]
     periods = [p for p in _periods(months) if p >= start]
-    shop = shop if shop in shopify.shop_keys() else None
+    shop = shop if shop in shopify.channel_keys() else None
     rows = [await compute(p, s, shop=shop) for p in periods]
     for r in rows:
         r.pop("fixed_list", None)
-    return {"months": rows, "settings": s, "shops": shopify.shops(), "shop": shop,
+    return {"months": rows, "settings": s, "shops": shopify.channels(), "shop": shop,
             "orders_synced": await get_db().profit_orders.count_documents({})}
 
 
@@ -388,7 +394,7 @@ async def month(period: str, shop: Optional[str] = None, _: dict = Depends(requi
         _month_bounds(period)
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Lună invalidă")
-    return await compute(period, detail=True, shop=shop if shop in shopify.shop_keys() else None)
+    return await compute(period, detail=True, shop=shop if shop in shopify.channel_keys() else None)
 
 
 class FixedCost(BaseModel):
@@ -429,6 +435,7 @@ class ProfitSettings(BaseModel):
     micro_rate: float = Field(ge=0, le=10)
     parcel_cost: float = Field(ge=0)
     shipping_cost: float = Field(default=0, ge=0)
+    trendyol_shipping_cost: float = Field(default=0, ge=0)
     include_return_pickups: bool = True
     fixed_costs: list[FixedCost] = []
     backfill_from: str

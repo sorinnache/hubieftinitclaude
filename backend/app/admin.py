@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
-from . import audit, config, emails, gls, shopify
+from . import audit, config, emails, gls, shopify, trendyol
 from .auth import get_current_user, require_admin
 from .db import get_db, now_iso
 from .importer import run_import
@@ -52,6 +52,7 @@ async def integrations(_: dict = Depends(get_current_user)):
     wh = (await get_db().settings.find_one({"key": "warehouse"}, {"_id": 0})) or {}
     return {
         "shopify": shop,
+        "trendyol": await trendyol.status(),
         "gls": g,
         "email": {"configured": bool(config.RESEND_API_KEY), "sender": config.SENDER_EMAIL},
         "warehouse_set": bool((wh.get("address") or {}).get("street")),

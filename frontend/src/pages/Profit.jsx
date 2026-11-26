@@ -216,8 +216,9 @@ function MonthDetail({ period, onSaved, shop = "", shops = [] }) {
           <Line label={d.vat_payer ? "Venituri fără TVA" : "Venituri"} value={d.revenue} strong />
           <Line label="Cost marfă vândută (COGS)" value={d.cogs} neg sub={`din costurile setate în Shopify, fără TVA${k}`} />
           <Line label="Livrare curier" value={d.courier} neg
-            sub={`${d.parcels} colete trimise pentru comenzile plasate în lună (inclusiv cele refuzate)${d.return_pickups ? ` + ${d.return_pickups} ridicări retur` : ""} × ${money(d.shipping_cost)}${k}`} />
+            sub={`${d.parcels} colete trimise pentru comenzile plasate în lună (inclusiv cele refuzate)${d.return_pickups ? ` + ${d.return_pickups} ridicări retur` : ""} × ${money(d.shipping_cost)}${d.ty_parcels ? ` · din care ${d.ty_parcels} colete Trendyol × ${money(d.ty_shipping_cost)}` : ""}${k}`} />
           <Line label="Coletare (ambalare)" value={d.packing} neg sub={`${d.parcels} colete × ${money(d.parcel_cost)}${k}`} />
+          {d.marketplace > 0 && <Line label="Comision Trendyol" value={d.marketplace} neg sub="comisionul pe produs, pentru comenzile Trendyol livrate" />}
           <Line label="Reclame" value={d.ads_total} neg
             sub={`Facebook ${money(d.ads.facebook)} · Google ${money(d.ads.google)} · TikTok ${money(d.ads.tiktok)}${d.roas ? ` · ROAS ${d.roas}` : ""}`} />
           {!shop && <Line label="Costuri fixe lunare" value={d.fixed} neg sub={(d.fixed_list || []).map((c) => `${c.name} ${money(c.amount)}`).join(" · ") || "nesetate"} />}
@@ -320,7 +321,7 @@ function SettingsModal({ s, onClose, onSaved, shops }) {
       await api("/profit/settings", { method: "PUT", body: {
         vat_payer: f.vat_payer, vat_rate: num(f.vat_rate),
         vat_rate_by_shop: Object.fromEntries((shops || []).slice(1).map((x) => [x.key, num(f.vat_rate_by_shop?.[x.key] ?? 11)])), tax_regime: f.tax_regime, profit_tax_rate: num(f.profit_tax_rate),
-        micro_rate: num(f.micro_rate), parcel_cost: num(f.parcel_cost), shipping_cost: num(f.shipping_cost), include_return_pickups: f.include_return_pickups,
+        micro_rate: num(f.micro_rate), parcel_cost: num(f.parcel_cost), shipping_cost: num(f.shipping_cost), trendyol_shipping_cost: num(f.trendyol_shipping_cost), include_return_pickups: f.include_return_pickups,
         fixed_costs: f.fixed_costs.filter((c) => c.name.trim()).map((c) => ({ name: c.name.trim(), amount: num(c.amount) })),
         backfill_from: f.backfill_from,
       } });
@@ -363,6 +364,7 @@ function SettingsModal({ s, onClose, onSaved, shops }) {
         <div className="rounded-xl p-4 ring-1 ring-slate-200">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Cost mediu livrare curier per colet (lei, fără TVA)"><Input inputMode="decimal" value={f.shipping_cost ?? ""} onChange={(e) => setF({ ...f, shipping_cost: e.target.value })} /></Field>
+            {(shops || []).some((x) => x.marketplace) && <Field label="Cost livrare Trendyol per colet (lei, fără TVA)"><Input inputMode="decimal" value={f.trendyol_shipping_cost ?? ""} placeholder="0" onChange={(e) => setF({ ...f, trendyol_shipping_cost: e.target.value })} /></Field>}
             <Field label="Cost coletare / ambalare per colet (lei, fără TVA)"><Input inputMode="decimal" value={f.parcel_cost} onChange={(e) => setF({ ...f, parcel_cost: e.target.value })} /></Field>
           </div>
           <div className="mt-1 text-xs text-slate-500">Ambele se înmulțesc cu toate coletele trimise (comenzi Fulfilled), inclusiv cele refuzate de clienți. Sunt valorile implicite; pe fiecare lună le poți schimba din pagina lunii.</div>

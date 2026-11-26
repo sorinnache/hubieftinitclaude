@@ -30,6 +30,7 @@ const TABS = [
   { id: "refuzate", label: "Colete refuzate" },
   { id: "furnizori", label: "Necesar furnizori" },
   { id: "miscari", label: "Mișcări" },
+  { id: "trendyol", label: "Trendyol", admin: true },
   { id: "saft", label: "SAF-T ANAF", admin: true },
   { id: "setari", label: "Setări", admin: true },
 ];
@@ -90,6 +91,7 @@ export default function Stock() {
       {tab === "refuzate" && <RefusedTab />}
       {tab === "furnizori" && <SupplierNeeds />}
       {tab === "miscari" && <Movements />}
+      {tab === "trendyol" && <TrendyolTab />}
       {tab === "saft" && <SaftStocks />}
       {tab === "setari" && <StockSettings summary={summary} onSaved={setSummary} />}
       </div>
@@ -111,6 +113,85 @@ function SyncButton({ onDone }) {
     }}>
       <RefreshCw className="h-4 w-4" /> Sincronizează cu Shopify
     </Button>
+  );
+}
+
+function TrendyolTab() {
+  const toast = useToast();
+  const [d, setD] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api("/trendyol/products").then(setD).catch((e) => toast.error(e.message));
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  const link = async (key, variant_id) => {
+    try {
+      const r = await api(`/trendyol/products/${encodeURIComponent(key)}`, { method: "PUT", body: { variant_id } });
+      toast.success(variant_id ? `Legat. ${r.reprocessed} comenzi Trendyol au fost recalculate.` : "Legătura a fost ștearsă.");
+      setEdit(null); load();
+    } catch (e) { toast.error(e.message); }
+  };
+  const sync = async () => {
+    setBusy(true);
+    try { const r = await api("/trendyol/sync", { method: "POST" }); toast.success(`${r.packages} colete Trendyol sincronizate (ultimele 30 de zile)`); load(); }
+    catch (e) { toast.error(e.message); } finally { setBusy(false); }
+  };
+  if (!d) return <PageLoader />;
+  const st = d.status;
+  if (!st.configured) {
+    return (
+      <Card className="p-6 text-sm text-slate-600">
+        <div className="text-base font-semibold text-slate-900">Trendyol nu este conectat</div>
+        <p className="mt-2">Adaugă în Railway (proiectul hub-ului → Variables) cele trei valori din panoul Trendyol → Account Details → Integration Details:</p>
+        <ul className="mt-2 list-inside list-disc font-mono text-xs"><li>TRENDYOL_SELLER_ID</li><li>TRENDYOL_API_KEY</li><li>TRENDYOL_API_SECRET</li></ul>
+      </Card>
+    );
+  }
+  const un = d.products.filter((p) => !p.variant_id);
+  return (
+    <div className="space-y-4">
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="text-sm">
+          <div className="font-semibold">Comenzile Trendyol se citesc direct din Trendyol (hub-ul nu modifică nimic acolo).</div>
+          <div className="mt-0.5 text-slate-500">
+            {st.error ? <span className="text-red-600">Eroare: {st.error}</span> : st.last_sync ? `Ultima sincronizare ${fmtAgo(st.last_sync)} · la 3 minute` : "Prima sincronizare pornește în 1–2 minute"}
+            {" · "}Stocul scade când coletul e predat curierului Trendyol.
+          </div>
+        </div>
+        <Button variant="outline" onClick={sync} loading={busy}><RefreshCw className="h-4 w-4" /> Sincronizează acum</Button>
+      </Card>
+      {un.length > 0 && <div className="rounded-xl bg-amber-50 px-5 py-3 text-sm text-amber-900 ring-1 ring-amber-200"><strong>{un.length} produse Trendyol nu sunt legate de un produs din stoc.</strong> Până le legi, vânzările lor nu scad stocul și nu au cost în Profit.</div>}
+      <Card>
+        {d.products.length === 0 ? <Empty icon={Package} title="Încă nicio comandă Trendyol">Produsele apar aici după prima comandă sincronizată.</Empty> : (
+          <div className="divide-y divide-slate-100">
+            {d.products.map((p) => (
+              <div key={p.key} className={cx("flex flex-wrap items-center gap-3 px-4 py-3 text-sm", !p.variant_id && "bg-amber-50/50")}>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{p.name || "(fără nume)"}</div>
+                  <div className="font-mono text-xs text-slate-500">cod de bare {p.barcode || "—"}{p.stock_code ? ` · cod stoc ${p.stock_code}` : ""}</div>
+                </div>
+                <div className="w-full sm:w-[420px]">
+                  {edit === p.key ? (
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1"><ProductPicker placeholder="Caută produsul din stoc…" onPick={(r) => link(p.key, r.variant_id)} /></div>
+                      <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Renunță</Button>
+                    </div>
+                  ) : p.variant ? (
+                    <div className="flex items-center gap-2">
+                      <div className="h-9 w-9 shrink-0 overflow-hidden rounded bg-slate-50">{p.variant.image && <img src={p.variant.image} alt="" className="h-full w-full object-contain" />}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{productName(p.variant)}</div>
+                        <div className="text-xs text-slate-500">SKU {p.variant.sku || "—"} · în depozit {p.variant.on_hand}{p.auto ? " · legat automat" : ""}</div>
+                      </div>
+                      <Button size="sm" variant="ghost" onClick={() => setEdit(p.key)}>Schimbă</Button>
+                    </div>
+                  ) : <Button size="sm" onClick={() => setEdit(p.key)}>Leagă de un produs din stoc</Button>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
   );
 }
 

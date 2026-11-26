@@ -129,7 +129,7 @@ async def track_run() -> dict:
         known = {t["awb"]: t async for t in db.delivery_tracking.find(
             {}, {"_id": 0, "awb": 1, "outcome": 1, "checked_at": 1})}
         todo: list[tuple[datetime, str]] = []
-        async for o in db.profit_orders.find({"fulfillments.status": "SUCCESS", "test": {"$ne": True}},
+        async for o in db.profit_orders.find({"fulfillments.status": "SUCCESS", "test": {"$ne": True}, "shop": {"$ne": "trendyol"}},
                                              {"_id": 0, "fulfillments": 1}):
             for f in o.get("fulfillments") or []:
                 if f.get("status") != "SUCCESS" or f.get("display") == "DELIVERED":
@@ -278,7 +278,7 @@ async def _records(a: str, b: str, ctx: dict) -> list[dict]:
     db = get_db()
     orders = await db.profit_orders.find(
         {"fulfillments": {"$elemMatch": {"status": "SUCCESS", "created_at": {"$gte": a, "$lt": b}}},
-         "test": {"$ne": True}},
+         "test": {"$ne": True}, "shop": {"$ne": "trendyol"}},
         {"_id": 0, "order_id": 1, "name": 1, "created_at": 1, "total": 1, "total_original": 1, "lines": 1,
          "items": 1, "fulfillments": 1, "ship": 1}).to_list(None)
     awbs = list({x for o in orders for f in o.get("fulfillments") or [] for x in (f.get("awbs") or [])})

@@ -7,7 +7,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import admin, auth, cases, config, dashboard, deliveries, depot, public, refused, shipments, profit, saft, shopify, stock, stock_reports, stock_suppliers
+from . import admin, auth, cases, config, dashboard, deliveries, depot, public, refused, shipments, profit, saft, shopify, stock, stock_reports, stock_suppliers, trendyol
 from .db import ensure_indexes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,7 +24,8 @@ async def lifespan(app: FastAPI):
     tasks = [asyncio.create_task(shipments.tracking_loop()), asyncio.create_task(stock.sync_loop()),
              asyncio.create_task(stock_reports.snapshot_loop()),
              asyncio.create_task(profit.sync_loop()), asyncio.create_task(deliveries.tracking_loop()),
-             asyncio.create_task(depot.loop()), asyncio.create_task(dashboard.loop())]
+             asyncio.create_task(depot.loop()), asyncio.create_task(dashboard.loop()),
+             asyncio.create_task(trendyol.loop())]
     yield
     for t in tasks:
         t.cancel()
@@ -52,6 +53,7 @@ api.include_router(depot.router)
 api.include_router(dashboard.router)
 api.include_router(saft.router)
 api.include_router(stock.router)
+api.include_router(trendyol.router)
 
 
 @api.get("/health")

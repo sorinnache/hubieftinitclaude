@@ -58,7 +58,8 @@ async def rebuild(days: int = LOOKBACK_DAYS):
     """Construiește lista de colete (un rând per AWB) din comenzile sincronizate."""
     db = get_db()
     since = _z(datetime.now(timezone.utc) - timedelta(days=days))
-    async for o in db.profit_orders.find({"fulfillments.created_at": {"$gte": since}, "test": {"$ne": True}},
+    async for o in db.profit_orders.find({"fulfillments.created_at": {"$gte": since}, "test": {"$ne": True},
+                                          "shop": {"$ne": "trendyol"}},
                                          {"_id": 0, "order_id": 1, "name": 1, "fulfillments": 1, "items": 1,
                                           "lines": 1, "ship": 1, "cancelled": 1}):
         items = [{"title": i.get("name") or i.get("title"), "qty": i["qty"], "sku": i.get("sku")}
