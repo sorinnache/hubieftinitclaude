@@ -28,6 +28,7 @@ TZ = ZoneInfo("Europe/Bucharest")
 
 DEFAULTS = {
     "vat_payer": True, "vat_rate": 21.0,
+    "vat_rate_by_shop": {"stimul": 11.0},  # cota de TVA a produselor vândute pe celelalte site-uri
     "tax_regime": "profit",  # profit | micro | none
     "profit_tax_rate": 16.0, "micro_rate": 1.0,
     "parcel_cost": 0.0, "shipping_cost": 0.0, "include_return_pickups": True,
@@ -216,6 +217,13 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     sf = shopify.shop_filter(shop)
     a, b = _month_bounds(period)
     vat = float(s["vat_rate"]) / 100
+    by_shop = s.get("vat_rate_by_shop") or {}
+
+    def vat_of(shop_key) -> float:  # cota de TVA a produselor de pe site-ul comenzii
+        k_ = shop_key or shopify.MAIN
+        return float(by_shop[k_]) / 100 if k_ != shopify.MAIN and by_shop.get(k_) is not None else vat
+    payer = bool(s["vat_payer"])
+    revenue_sum, cogs_sum = 0.0, 0.0
     costs = {v["variant_id"]: v for v in await db.stock_variants.find(
         {}, {"_id": 0, "variant_id": 1, "cost": 1, "cost_history": 1, "product_title": 1, "variant_title": 1, "sku": 1,
              "untracked": 1}).to_list(50000)}
@@ -226,9 +234,12 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     placed = await db.profit_orders.count_documents({"created_at": {"$gte": a, "$lt": b}, "test": {"$ne": True}, **sf})
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "delivered_at": {"$ne": None},
                                           "cancelled": False, "test": {"$ne": True}, **sf},
-                                         {"_id": 0, "total": 1, "lines": 1, "created_at": 1}):
+                                         {"_id": 0, "total": 1, "lines": 1, "created_at": 1, "shop": 1}):
         orders_delivered += 1
         gross += o["total"]
+        ov = vat_of(o.get("shop"))
+        revenue_sum += o["total"] / (1 + ov) if payer else o["total"]
+        cogs_before = cogs_net
         for l in o["lines"]:
             if not l["variant_id"]:
                 continue  # linii fără produs (ex. Livrare prioritară)
@@ -243,7 +254,9 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
                 m["qty"] += l["qty"]
                 continue
             cogs_net += float(c) * l["qty"]
+        cogs_sum += (cogs_net - cogs_before) * (1.0 if payer else 1 + ov)
 
+    # (costul produselor se adună pe comandă, ca la neplătitor să primească TVA-ul site-ului ei)
     # colete trimise pentru comenzile plasate în lună (toate, inclusiv cele refuzate ulterior)
     parcels, shipped_orders = 0, 0
     async for o in db.profit_orders.find({"created_at": {"$gte": a, "$lt": b}, "fulfillments.status": "SUCCESS",
@@ -274,11 +287,10 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
     if shop:  # costurile firmei nu se împart pe site-uri
         fixed, fixed_list, other = 0.0, [], 0.0
 
-    payer = bool(s["vat_payer"])
-    revenue = gross / (1 + vat) if payer else gross
+    revenue = revenue_sum
     vat_collected = gross - revenue if payer else 0.0
     k = 1.0 if payer else (1 + vat)  # neplătitor: TVA-ul de la furnizori devine cost
-    cogs = cogs_net * k
+    cogs = cogs_sum
     packing = parcels * parcel_cost * k  # coletare (ambalare) — doar coletele trimise
     courier = (parcels + return_pickups) * shipping_cost * k  # livrare plătită curierului (+ ridicările de retur)
     ads_cost = ads_total * k
@@ -312,7 +324,8 @@ async def compute(period: str, settings: Optional[dict] = None, detail: bool = F
         "missing_cost": sorted(missing.values(), key=lambda m: -m["qty"]),
         "inputs": {k2: inp.get(k2) for k2 in ("ads_facebook", "ads_google", "ads_tiktok", "other_costs", "other_note",
                                               "parcel_cost", "shipping_cost", "fixed_costs", "ads_by_shop")},
-        "vat_payer": payer, "shop": shop, "shops": shopify.shops(),
+        "vat_payer": payer, "vat_rate": (vat_of(shop) if shop else vat) * 100, "vat_rates": {x["key"]: vat_of(x["key"]) * 100 for x in shopify.shops()},
+        "shop": shop, "shops": shopify.shops(),
         "stock_end": await _stock_end(period) if not shop else None,
     }
     return out
@@ -410,6 +423,7 @@ async def save_month(period: str, body: MonthInputs, request: Request, user: dic
 class ProfitSettings(BaseModel):
     vat_payer: bool
     vat_rate: float = Field(ge=0, le=50)
+    vat_rate_by_shop: dict[str, float] = {}
     tax_regime: str
     profit_tax_rate: float = Field(ge=0, le=50)
     micro_rate: float = Field(ge=0, le=10)

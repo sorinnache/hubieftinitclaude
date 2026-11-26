@@ -38,7 +38,7 @@ export default function Profit() {
           <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">Modul · Profit · doar admin</div>
           <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">Profit lunar</h1>
           <div className="mt-1 text-sm text-slate-500">
-            {s.vat_payer ? `Plătitor de TVA (${s.vat_rate}%)` : "Neplătitor de TVA"} ·{" "}
+            {s.vat_payer ? `Plătitor de TVA (${s.vat_rate}%${(sum.shops || []).slice(1).map((x) => ` · ${x.label} ${s.vat_rate_by_shop?.[x.key] ?? 11}%`).join("")})` : "Neplătitor de TVA"} ·{" "}
             {s.tax_regime === "profit" ? `impozit pe profit ${s.profit_tax_rate}%` : s.tax_regime === "micro" ? `impozit micro ${s.micro_rate}%` : "fără impozit"} ·{" "}
             {sum.orders_synced} comenzi sincronizate{s.last_sync && ` · actualizat ${fmtAgo(s.last_sync)}`}
           </div>
@@ -69,7 +69,7 @@ export default function Profit() {
       {period && <MonthDetail key={period + shop} period={period} shop={shop} shops={sum.shops || []} onSaved={load} />}
       <div className="mb-2 mt-8 text-sm font-semibold text-slate-700">Toate lunile</div>
       <MonthsTable months={sum.months} active={period} onPick={(p) => { go({ luna: p }); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
-      {settingsOpen && <SettingsModal s={s} onClose={() => setSettingsOpen(false)} onSaved={() => { setSettingsOpen(false); load(); }} />}
+      {settingsOpen && <SettingsModal s={s} shops={sum.shops} onClose={() => setSettingsOpen(false)} onSaved={() => { setSettingsOpen(false); load(); }} />}
     </div>
   );
 }
@@ -212,7 +212,7 @@ function MonthDetail({ period, onSaved, shop = "", shops = [] }) {
         </div>
         <div className="divide-y divide-slate-100 px-5 py-2 text-sm">
           <Line label="Vânzări livrate (cu TVA)" value={d.gross_sales} sub={`${d.orders_delivered} livrate din ${d.orders_placed} comenzi plasate în lună (${d.orders_placed ? Math.round(d.orders_delivered / d.orders_placed * 100) : 0}%) · valoare medie ${money(d.aov)}`} />
-          {d.vat_payer && <Line label={`TVA colectat`} value={d.vat_collected} neg sub="se plătește la stat" />}
+          {d.vat_payer && <Line label={`TVA colectat`} value={d.vat_collected} neg sub={shop ? `cotă ${d.vat_rate}% · se plătește la stat` : shops.length > 1 ? `${shops.map((x) => `${x.label} ${d.vat_rates?.[x.key]}%`).join(" · ")} · se plătește la stat` : "se plătește la stat"} />}
           <Line label={d.vat_payer ? "Venituri fără TVA" : "Venituri"} value={d.revenue} strong />
           <Line label="Cost marfă vândută (COGS)" value={d.cogs} neg sub={`din costurile setate în Shopify, fără TVA${k}`} />
           <Line label="Livrare curier" value={d.courier} neg
@@ -309,7 +309,7 @@ function FixedEditor({ list, onChange }) {
   );
 }
 
-function SettingsModal({ s, onClose, onSaved }) {
+function SettingsModal({ s, onClose, onSaved, shops }) {
   const toast = useToast();
   const [f, setF] = useState({ ...s, fixed_costs: (s.fixed_costs || []).map((c) => ({ ...c })) });
   const [busy, setBusy] = useState(false);
@@ -318,7 +318,8 @@ function SettingsModal({ s, onClose, onSaved }) {
     setBusy(true);
     try {
       await api("/profit/settings", { method: "PUT", body: {
-        vat_payer: f.vat_payer, vat_rate: num(f.vat_rate), tax_regime: f.tax_regime, profit_tax_rate: num(f.profit_tax_rate),
+        vat_payer: f.vat_payer, vat_rate: num(f.vat_rate),
+        vat_rate_by_shop: Object.fromEntries((shops || []).slice(1).map((x) => [x.key, num(f.vat_rate_by_shop?.[x.key] ?? 11)])), tax_regime: f.tax_regime, profit_tax_rate: num(f.profit_tax_rate),
         micro_rate: num(f.micro_rate), parcel_cost: num(f.parcel_cost), shipping_cost: num(f.shipping_cost), include_return_pickups: f.include_return_pickups,
         fixed_costs: f.fixed_costs.filter((c) => c.name.trim()).map((c) => ({ name: c.name.trim(), amount: num(c.amount) })),
         backfill_from: f.backfill_from,
@@ -337,7 +338,13 @@ function SettingsModal({ s, onClose, onSaved }) {
             <span><strong>Firma este plătitoare de TVA</strong>
               <span className="block text-xs text-slate-500">Din vânzări se scade TVA-ul colectat. Costurile (marfă, curier, reclame) se iau fără TVA. Dacă firma nu e plătitoare, TVA-ul plătit furnizorilor se adaugă la costuri.</span></span>
           </label>
-          <div className="mt-3 w-40"><Field label="Cotă TVA (%)"><Input inputMode="decimal" value={f.vat_rate} onChange={(e) => setF({ ...f, vat_rate: e.target.value })} /></Field></div>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <div className="w-40"><Field label={`Cotă TVA ${(shops || []).length > 1 ? shops[0].label : ""} (%)`}><Input inputMode="decimal" value={f.vat_rate} onChange={(e) => setF({ ...f, vat_rate: e.target.value })} /></Field></div>
+            {(shops || []).slice(1).map((x) => (
+              <div key={x.key} className="w-40"><Field label={`Cotă TVA ${x.label} (%)`}><Input inputMode="decimal" value={f.vat_rate_by_shop?.[x.key] ?? 11}
+                onChange={(e) => setF({ ...f, vat_rate_by_shop: { ...(f.vat_rate_by_shop || {}), [x.key]: e.target.value } })} /></Field></div>
+            ))}
+          </div>
         </div>
         <div className="rounded-xl p-4 ring-1 ring-slate-200">
           <Field label="Impozitare">
