@@ -42,6 +42,8 @@ async def ensure_indexes():
     await db.shipments.create_index("id", unique=True)
     await db.shipments.create_index([("ref_type", 1), ("ref_id", 1)])
     await db.users.create_index("email", unique=True)
+    await db.supplier_invoices.create_index("key", unique=True)
+    await db.supplier_invoices.create_index("id", unique=True)
     await db.notes.create_index([("ref_type", 1), ("ref_id", 1)])
     await db.stock_variants.create_index("variant_id", unique=True)
     await db.stock_orders.create_index("order_id", unique=True)

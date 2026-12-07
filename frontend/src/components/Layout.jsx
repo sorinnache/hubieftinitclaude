@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { RotateCcw, Wrench, History, Settings, LogOut, Menu, X, ExternalLink, Boxes, TrendingUp, Truck, Warehouse, LayoutDashboard, LineChart } from "lucide-react";
+import { RotateCcw, Wrench, History, Settings, LogOut, Menu, X, ExternalLink, Boxes, TrendingUp, Truck, Warehouse, LayoutDashboard, LineChart, ReceiptText } from "lucide-react";
 import { useShops } from "../pages/Stock";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
@@ -65,6 +65,7 @@ export default function Layout({ children }) {
         <NavItem to="/depozit" icon={Warehouse}>Depozit</NavItem>
         <NavItem to="/estimare" icon={LineChart}>Estimare vânzări</NavItem>
         {isAdmin && <NavItem to="/profit" icon={TrendingUp}>Profit</NavItem>}
+        {isAdmin && <NavItem to="/facturi-furnizori" icon={ReceiptText}>Facturi furnizori</NavItem>}
         {isAdmin && <NavItem to="/livrari" icon={Truck}>Analiza livrări</NavItem>}
         <div className="px-3 pb-1 pt-5 text-[10px] font-semibold uppercase tracking-widest text-slate-400">Administrare</div>
         {isAdmin && <NavItem to="/istoric" icon={History}>Registru activitate</NavItem>}
