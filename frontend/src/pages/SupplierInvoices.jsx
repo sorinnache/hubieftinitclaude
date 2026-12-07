@@ -104,9 +104,8 @@ export default function SupplierInvoices() {
     let r = d.invoices.filter((x) => (tab === "all" ? true : tab === "paid" ? x.state === "paid" : tab === "overdue" ? x.state === "overdue" : x.state !== "paid"));
     if (sup) r = r.filter((x) => x.supplier_key === sup);
     if (s) r = r.filter((x) => `${x.document} ${x.supplier} ${x.cif}`.toLowerCase().includes(s));
-    if (tab === "paid") r = [...r].sort((a, b) => (b.paid_at || "").localeCompare(a.paid_at || ""));
-    if (tab === "all") r = [...r].sort((a, b) => b.doc_date.localeCompare(a.doc_date));
-    return r;
+    // cea mai nouă factură prima (după data emiterii)
+    return [...r].sort((a, b) => b.doc_date.localeCompare(a.doc_date) || b.document.localeCompare(a.document));
   }, [d, tab, q, sup]);
 
   if (!d) return <PageLoader />;
