@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Search, List, LayoutGrid, Inbox, ExternalLink, RefreshCw } from "lucide-react";
+import { Search, List, LayoutGrid, Inbox, ExternalLink, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { useShops } from "./Stock";
 import { fmtAgo, fmtDateTime, PRIORITIES, PRIORITY_COLORS, RETURN_TYPES, SHIP_STATUS, daysSince } from "../lib/format";
@@ -34,6 +34,8 @@ export default function CaseList({ kind }) {
   const shops = useShops();
   const [view, setView] = useState(() => load(`view-${kind}`, "list"));
   const [refreshing, setRefreshing] = useState(false);
+  const [deletedCount, setDeletedCount] = useState(0);
+  const showDeleted = status === "__deleted";
 
   useEffect(() => {
     setItems(null); setStatus(""); setType(""); setQ(""); setPriority(""); setOpenOnly(false);
@@ -52,7 +54,11 @@ export default function CaseList({ kind }) {
     if (openOnly) p.set("open_only", "true");
     if (shop) p.set("shop", shop);
     try {
-      setItems(await api(`${c.api}?${p}`));
+      const list = await api(`${c.api}?${p}`);
+      // cererile șterse: cea mai recent ștearsă prima
+      if (status === "__deleted") list.sort((a, b) => (b.deleted_at || "").localeCompare(a.deleted_at || ""));
+      setItems(list);
+      api(`${c.api}/stats`).then((x) => setDeletedCount(x.deleted || 0)).catch(() => {});
     } catch (e) {
       toast.error(e.message);
       setItems([]);
@@ -150,16 +156,24 @@ export default function CaseList({ kind }) {
             Doar deschise
           </label>
         </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button onClick={() => setStatus(showDeleted ? "" : "__deleted")}
+            className={cx("inline-flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium ring-1 ring-inset", showDeleted ? "bg-red-600 text-white ring-red-600" : "bg-white text-slate-600 ring-slate-300 hover:bg-slate-50")}>
+            <Trash2 className="h-4 w-4" /> Cereri șterse
+            <span className={cx("rounded-full px-1.5 text-[11px] font-bold tabular", showDeleted ? "bg-white/20" : "bg-slate-100 text-slate-600")}>{deletedCount}</span>
+          </button>
+          {showDeleted && <span className="text-sm text-slate-500">Vezi doar cererile șterse, cu cine le-a șters, când și de ce. Deschide o cerere ca să o restaurezi. Apasă din nou butonul ca să revii la lista normală.</span>}
+        </div>
       </Card>
 
       {items === null ? (
         <PageLoader />
-      ) : view === "kanban" ? (
+      ) : view === "kanban" && !showDeleted ? (
         <Kanban kind={kind} items={items} statuses={statuses} onMove={moveTo} />
       ) : items.length === 0 ? (
         <Card><Empty icon={Inbox} title="Nicio cerere găsită">Schimbă filtrele sau căutarea.</Empty></Card>
       ) : (
-        <ListView kind={kind} items={items} onOpen={(id) => nav(`${c.base}/${id}`)} />
+        <ListView kind={kind} items={items} deleted={showDeleted} onOpen={(id) => nav(`${c.base}/${id}`)} />
       )}
     </div>
   );
@@ -189,7 +203,7 @@ function productsCount(it) {
   return (it.items || []).reduce((a, b) => a + (Number(b.quantity) || 1), 0);
 }
 
-function ListView({ kind, items, onOpen }) {
+function ListView({ kind, items, onOpen, deleted }) {
   const c = CONF[kind];
   return (
     <>
@@ -209,6 +223,7 @@ function ListView({ kind, items, onOpen }) {
               {it.shipment ? <ShipCell s={it.shipment} /> : <span className="text-slate-500">{kind === "return" ? "—" : `${productsCount(it)} produse`}</span>}
               <AgeCell iso={it.created_at} terminal={it.status?.is_terminal} />
             </div>
+            {deleted && <div className="mt-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-800">Șters de {it.deleted_by || "—"} la {fmtDateTime(it.deleted_at)}{it.delete_reason ? ` · ${it.delete_reason}` : ""}</div>}
           </Link>
         ))}
       </div>
@@ -228,6 +243,7 @@ function ListView({ kind, items, onOpen }) {
                 {kind === "return" && <th className="px-4 py-3">Tip</th>}
                 <th className="px-4 py-3">Prioritate</th>
                 <th className="px-4 py-3 text-right">Creat</th>
+                {deleted && <th className="px-4 py-3">Șters</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -250,6 +266,12 @@ function ListView({ kind, items, onOpen }) {
                   {kind === "return" && <td className="whitespace-nowrap px-4 py-3">{RETURN_TYPES[it.return_type] || it.return_type}</td>}
                   <td className={cx("whitespace-nowrap px-4 py-3 font-medium", PRIORITY_COLORS[it.priority])}>{PRIORITIES[it.priority] || "—"}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-right text-xs"><AgeCell iso={it.created_at} terminal={it.status?.is_terminal} /></td>
+                  {deleted && (
+                    <td className="min-w-[200px] max-w-[280px] px-4 py-3 text-xs">
+                      <div className="font-medium text-red-700">{it.deleted_by || "—"} · {fmtDateTime(it.deleted_at)}</div>
+                      <div className="text-slate-500" title={it.delete_reason}>{it.delete_reason || "fără motiv"}</div>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
