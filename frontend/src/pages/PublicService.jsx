@@ -76,7 +76,7 @@ export default function PublicService() {
       actions={step > 0 && <NavButtons step={step} setStep={setStep} canNext={!!can} last={step === 4} busy={busy} onNext={step === 4 ? submit : undefined}
         nextLabel={step === 3 && files.length === 0 ? "Continuă fără poze" : undefined} />}>
       {step === 0 && (
-        <OrderLookup intro="Pentru service sau schimb de produs, introdu numărul comenzii și telefonul cu care ai comandat."
+        <OrderLookup kind="service" intro="Pentru service sau schimb de produs, introdu numărul comenzii și telefonul cu care ai comandat."
           onFound={(o, id) => {
             const name = customerName(o);
             const s = o.shipping_address || {};

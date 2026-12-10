@@ -64,7 +64,7 @@ export default function PublicReturn() {
     <PublicShell site={site} title="Formular retur" steps={STEPS} step={step} embed={embed}
       actions={step > 0 && <NavButtons step={step} setStep={setStep} canNext={!!can} last={step === 3} busy={busy} onNext={step === 3 ? submit : undefined} />}>
       {step === 0 && (
-        <OrderLookup site={site} intro="Introdu numărul comenzii și telefonul cu care ai comandat. Completăm noi restul datelor."
+        <OrderLookup kind="return" site={site} intro="Introdu numărul comenzii și telefonul cu care ai comandat. Completăm noi restul datelor."
           onFound={(o, id) => {
             setOrder(o); setIdentity(id); setSel({});
             setF((x) => ({ ...x, customer_name: x.customer_name || customerName(o), email: x.email || o.email || "", phone: x.phone || id }));

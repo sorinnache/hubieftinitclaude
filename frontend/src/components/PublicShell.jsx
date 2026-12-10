@@ -100,7 +100,7 @@ export function ErrorBox({ children }) {
   return <div className="mt-4 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-700 ring-1 ring-red-100">{children}</div>;
 }
 
-export function OrderLookup({ onFound, intro, site }) {
+export function OrderLookup({ onFound, intro, site, kind }) {
   const [order, setOrder] = useState("");
   const [ident, setIdent] = useState("");
   const [busy, setBusy] = useState(false);
@@ -113,6 +113,7 @@ export function OrderLookup({ onFound, intro, site }) {
       const id = ident.trim();
       const p = new URLSearchParams(id.includes("@") ? { email: id } : { phone: id });
       if (site?.key && !site.main) p.set("shop", site.key);
+      if (kind) p.set("kind", kind);
       const data = await api(`/public/order/${encodeURIComponent(order.trim().replace(/^#/, ""))}?${p}`);
       onFound(data, id);
     } catch (e) {

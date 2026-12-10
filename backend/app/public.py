@@ -2,6 +2,7 @@
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -11,7 +12,7 @@ from pydantic import BaseModel, EmailStr, Field
 from . import audit, emails, shopify, storage
 from .cases import default_status_id, insert_with_number
 from .db import get_db, new_id, now_iso
-from .normalize import normalize_order_number
+from .normalize import normalize_order_number, normalize_phone_ro
 
 log = logging.getLogger("public")
 router = APIRouter(prefix="/public", tags=["Public"])
@@ -48,6 +49,28 @@ async def _verified_order(order_number: str, identity: str, shop: Optional[str] 
     return order
 
 
+async def _block_duplicate(kind: str, order: dict, shop: Optional[str], *phones: Optional[str]):
+    """Un client poate avea o singură cerere (de retur, respectiv de service) pe comandă.
+    Duplicat = același număr de comandă + același telefon (cel scris în formular sau cel de pe comandă).
+    Cererile șterse din hub nu se pun la socoteală."""
+    db = get_db()
+    q: dict = {"order_number": normalize_order_number(order["order_number"]), "deleted": {"$ne": True}}
+    if kind == "return":
+        q.update(shopify.shop_filter(shopify.valid(shop)))
+    mine = {normalize_phone_ro(p) for p in (*phones, order.get("phone"), (order.get("shipping_address") or {}).get("phone"))} - {""}
+    coll, label, field = (db.returns, "de retur", "return_number") if kind == "return" else (db.service_requests, "de service", "service_number")
+    async for d in coll.find(q, {"_id": 0, "phone": 1, "contact_phone": 1, field: 1, "created_at": 1}).sort("created_at", 1):
+        theirs = {normalize_phone_ro(d.get("phone")), normalize_phone_ro(d.get("contact_phone"))} - {""}
+        if not theirs or theirs & mine:
+            when = ""
+            try:
+                when = " din " + datetime.fromisoformat(d["created_at"].replace("Z", "+00:00")).strftime("%d.%m.%Y")
+            except Exception:
+                pass
+            raise HTTPException(409, f"Ai deja o cerere {label} pentru comanda #{q['order_number']}: {d.get(field)}{when}. "
+                                     "Pentru aceeași comandă se poate face o singură cerere. Dacă ai întrebări despre ea, răspunde la emailul de confirmare pe care l-ai primit.")
+
+
 @router.get("/site")
 async def site_info(shop: Optional[str] = None):
     """Numele site-ului pentru antetul formularului public (?site=stimul)."""
@@ -57,9 +80,11 @@ async def site_info(shop: Optional[str] = None):
 
 @router.get("/order/{order_number}")
 async def lookup_order(order_number: str, request: Request, phone: Optional[str] = None, email: Optional[str] = None,
-                       shop: Optional[str] = None):
+                       shop: Optional[str] = None, kind: Optional[str] = None):
     _rate_limit(request, "lookup", 30)
     order = await _verified_order(order_number, phone or email or "", shop)
+    if kind in ("return", "service"):   # îi spunem de la primul pas, înainte să completeze formularul
+        await _block_duplicate(kind, order, shop, phone)
     ship = order.get("shipping_address") or {}
     return {
         "order_number": order["order_number"],
@@ -159,6 +184,7 @@ async def submit_return(body: ReturnSubmit, request: Request):
         raise HTTPException(400, "Spune-ne motivul returului")
     shop = shopify.valid(body.shop)
     order = await _verified_order(body.order_number, body.identity, shop)
+    await _block_duplicate("return", order, shop, body.phone, body.identity)
     items = _pick_items(order, body.items)
     rid = new_id()
     now = now_iso()
@@ -232,6 +258,7 @@ async def submit_service(body: ServiceSubmit, request: Request):
     if not body.defect_description.strip():
         raise HTTPException(400, "Descrie problema")
     order = await _verified_order(body.order_number, body.identity)
+    await _block_duplicate("service", order, None, body.phone, body.contact_phone, body.identity)
     items = _pick_items(order, body.items)
     sid = new_id()
     now = now_iso()
