@@ -17,6 +17,7 @@ import Profit from "./pages/Profit";
 import Livrari from "./pages/Livrari";
 import ReceiveRun from "./pages/ReceiveRun";
 import Depot from "./pages/Depot";
+import PickingRun from "./pages/PickingRun";
 import Dashboard from "./pages/Dashboard";
 import RefusedRun from "./pages/RefusedRun";
 import Forecast from "./pages/Forecast";
@@ -56,6 +57,7 @@ function App() {
       <Route path="/stocuri/intrare" element={<ProtectedBare><ReceiveRun /></ProtectedBare>} />
       <Route path="/stocuri/inventar" element={<ProtectedBare><InventoryRun /></ProtectedBare>} />
       <Route path="/stocuri" element={<Protected><Stock /></Protected>} />
+      <Route path="/depozit/picking" element={<ProtectedBare><PickingRun /></ProtectedBare>} />
       <Route path="/depozit" element={<Protected><Depot /></Protected>} />
       <Route path="/estimare" element={<Protected><Forecast /></Protected>} />
       <Route path="/facturi-furnizori" element={<Protected><SupplierInvoices /></Protected>} />

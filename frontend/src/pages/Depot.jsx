@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { RefreshCw, ChevronLeft, ChevronRight, PackageCheck, PackageOpen, Truck, Gauge, ClipboardList, AlertTriangle, ExternalLink } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { RefreshCw, ChevronLeft, ChevronRight, PackageCheck, PackageOpen, Truck, Gauge, ClipboardList, AlertTriangle, ExternalLink, ScanLine } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtAgo } from "../lib/format";
 import { Button, Card, Empty, PageLoader, cx, useToast } from "../components/ui";
@@ -47,6 +47,7 @@ export default function Depot() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link to="/depozit/picking"><Button size="lg" className="h-12 px-6 text-base font-bold"><ScanLine className="h-5 w-5" /> PICKING · Scan AWB</Button></Link>
           <Button variant="outline" size="sm" onClick={() => setParams({ zi: shift(d.day, -1) })}><ChevronLeft className="h-4 w-4" /></Button>
           <input type="date" value={d.day} max={d.today} onChange={(e) => setParams(e.target.value ? { zi: e.target.value } : {})}
             className="h-9 rounded-lg border-0 px-3 text-sm font-semibold ring-1 ring-inset ring-slate-300 outline-none focus:ring-2 focus:ring-brand" />
