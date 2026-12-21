@@ -13,6 +13,23 @@ from .db import ensure_indexes
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+log = logging.getLogger("main")
+
+
+async def _keep_alive(name: str, loop_fn):
+    """Sincronizările rulează la nesfârșit. Dacă una se oprește dintr-o eroare (de ex. baza de date nu răspunde
+    câteva minute), o pornim la loc în loc să rămână oprită până la următoarea repornire a platformei."""
+    while True:
+        try:
+            await loop_fn()
+            log.error("bucla %s s-a încheiat singură — o repornesc", name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("bucla %s a căzut — o repornesc în 30 s", name)
+        await asyncio.sleep(30)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -21,11 +38,10 @@ async def lifespan(app: FastAPI):
     await cases.seed_defaults()
     await stock.migrate_counted()
     await stock.fix_negative_stock()
-    tasks = [asyncio.create_task(shipments.tracking_loop()), asyncio.create_task(stock.sync_loop()),
-             asyncio.create_task(stock_reports.snapshot_loop()),
-             asyncio.create_task(profit.sync_loop()), asyncio.create_task(deliveries.tracking_loop()),
-             asyncio.create_task(depot.loop()), asyncio.create_task(dashboard.loop()),
-             asyncio.create_task(trendyol.loop())]
+    loops = {"awb": shipments.tracking_loop, "stocuri": stock.sync_loop, "raport stoc": stock_reports.snapshot_loop,
+             "profit": profit.sync_loop, "livrari": deliveries.tracking_loop, "depozit": depot.loop,
+             "dashboard": dashboard.loop, "trendyol": trendyol.loop}
+    tasks = [asyncio.create_task(_keep_alive(n, f)) for n, f in loops.items()]
     yield
     for t in tasks:
         t.cancel()
