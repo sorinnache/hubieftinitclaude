@@ -258,7 +258,7 @@ async def submit_service(body: ServiceSubmit, request: Request):
     if not body.defect_description.strip():
         raise HTTPException(400, "Descrie problema")
     order = await _verified_order(body.order_number, body.identity)
-    await _block_duplicate("service", order, None, body.phone, body.contact_phone, body.identity)
+    await _block_duplicate("service", order, None, body.phone, body.pickup.contact_phone, body.identity)
     items = _pick_items(order, body.items)
     sid = new_id()
     now = now_iso()
