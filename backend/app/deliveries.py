@@ -465,3 +465,140 @@ async def _bg():
     except Exception as e:  # noqa: BLE001
         log.error("urmărire manuală: %s", e)
         await _set(tracking_running=False, tracking_error=str(e)[:300], tracking_error_at=now_iso())
+
+
+# ------------------------------------------------------------------ colete suspecte (posibil pierdute de curier)
+SUSPECT_WINDOW_DAYS = 120   # ne uităm la coletele expediate în ultimele 4 luni
+STUCK_SHIP_DAYS = 10        # expediat de cel puțin atâtea zile, fără rezultat final…
+STUCK_EVENT_DAYS = 7        # …și fără nicio scanare GLS de atâtea zile
+RETURN_WAIT_DAYS = 10       # GLS zice „returnat expeditorului”, dar în atâtea zile nu a fost scanat în depozit
+PICKUP_WAIT_DAYS = 4        # AWB emis, dar GLS nu l-a scanat niciodată
+CREATED_CODES = {51, 52, 83, 84}
+SUSPECT_KINDS = {
+    "no_return": "Retur care nu a ajuns în depozit",
+    "stuck": "Blocat la GLS",
+    "lost": "Declarat pierdut / avariat de GLS",
+    "not_picked": "Predat, dar niciodată scanat de GLS",
+}
+
+
+async def suspects() -> dict:
+    db = get_db()
+    now = datetime.now(timezone.utc)
+    since = _z(now - timedelta(days=SUSPECT_WINDOW_DAYS))
+    orders = await db.profit_orders.find(
+        {"fulfillments": {"$elemMatch": {"status": "SUCCESS", "created_at": {"$gte": since}}},
+         "test": {"$ne": True}, "cancelled": {"$ne": True}, "shop": {"$ne": "trendyol"}},
+        {"_id": 0, "order_id": 1, "name": 1, "shop": 1, "total": 1, "total_original": 1, "created_at": 1, "fulfillments": 1,
+         "ship": 1, "lines": 1, "items": 1}).to_list(None)
+    awbs = list({x for o in orders for f in o.get("fulfillments") or [] for x in (f.get("awbs") or [])})
+    trk = {}
+    for i in range(0, len(awbs), 5000):
+        async for t in db.delivery_tracking.find({"awb": {"$in": awbs[i:i + 5000]}}, {"_id": 0}):
+            trk[t["awb"]] = t
+    # ce a scanat depozitul la „Colete refuzate” (dovada că returul a ajuns fizic)
+    scanned_orders, scanned_awbs, first_scan = set(), set(), None
+    async for sc in db.refused_scans.find({"undone": {"$ne": True}}, {"_id": 0, "order_id": 1, "awb": 1, "created_at": 1}):
+        if sc.get("order_id"):
+            scanned_orders.add(sc["order_id"])
+        if sc.get("awb"):
+            scanned_awbs.add(sc["awb"])
+        if sc.get("created_at") and (first_scan is None or sc["created_at"] < first_scan):
+            first_scan = sc["created_at"]
+    first_scan_dt = _dt(first_scan)
+    claims = {c["awb"]: c async for c in db.delivery_claims.find({}, {"_id": 0})}
+    from . import stock as _stock
+    variants = {v["variant_id"]: v async for v in db.stock_variants.find({}, {"_id": 0})}
+    titles = {k: v.get("product_title") for k, v in variants.items()}
+
+    def cost_of(o: dict) -> float:
+        """Costul de achiziție al produselor din comandă (fără TVA), la costul mediu de la data comenzii."""
+        tot = 0.0
+        for li in o.get("lines") or o.get("items") or []:
+            v = variants.get(li.get("variant_id"))
+            c = _stock.cost_at(v, o.get("created_at")) if v else None
+            if c:
+                tot += float(c) * int(li.get("qty") or 0)
+        return round(tot, 2)
+
+    rows = []
+    for o in orders:
+        for f in o.get("fulfillments") or []:
+            created = _dt(f.get("created_at"))
+            if f.get("status") != "SUCCESS" or not created or f.get("created_at") < since or f.get("display") == "DELIVERED":
+                continue
+            for awb in f.get("awbs") or []:
+                t = trk.get(awb)
+                if not t:
+                    continue
+                codes = t.get("codes") or []
+                last = _dt(t.get("last_event_at"))
+                idle = (now - last).days if last else None
+                age = (now - created).days
+                kind = None
+                if t.get("outcome") == "lost":
+                    kind = "lost"
+                elif t.get("outcome") == "returned":
+                    # doar retururile de după ce depozitul a început să scaneze coletele refuzate
+                    if last and idle >= RETURN_WAIT_DAYS and first_scan_dt and last >= first_scan_dt \
+                            and o["order_id"] not in scanned_orders and awb not in scanned_awbs:
+                        kind = "no_return"
+                elif t.get("outcome") in ("in_progress", "unknown", None):
+                    if (not codes or set(codes) <= CREATED_CODES) and not t.get("error"):
+                        if age >= PICKUP_WAIT_DAYS:
+                            kind = "not_picked"
+                    elif codes and age >= STUCK_SHIP_DAYS and (idle is None or idle >= STUCK_EVENT_DAYS):
+                        kind = "stuck"
+                if not kind:
+                    continue
+                prods: dict[str, int] = {}
+                for li in o.get("items") or o.get("lines") or []:
+                    nm = titles.get(li.get("variant_id")) or li.get("title") or li.get("name") or ""
+                    if nm:
+                        prods[nm] = prods.get(nm, 0) + int(li.get("qty") or 0)
+                c = claims.get(awb) or {}
+                sh = o.get("ship") or {}
+                rows.append({
+                    "awb": awb, "kind": kind, "order_id": o["order_id"], "name": o.get("name"), "shop": o.get("shop") or shopify.MAIN,
+                    "ship_at": f.get("created_at"), "age_days": age, "last_desc": t.get("last_desc") or "Fără nicio scanare",
+                    "last_event_at": t.get("last_event_at"), "idle_days": idle,
+                    "value": round(float(o.get("total_original") or o.get("total") or 0), 2), "cogs": cost_of(o),
+                    "customer": sh.get("name") or "", "city": sh.get("city") or "", "county": sh.get("county") or "",
+                    "products": prods, "claim": c.get("status") or "open", "claim_note": c.get("note") or "",
+                    "claim_by": c.get("by"), "claim_at": c.get("at"),
+                })
+    rows.sort(key=lambda r: (r["last_event_at"] or r["ship_at"] or ""))
+    active = [r for r in rows if r["claim"] != "closed"]
+    summary = {k: {"label": v, "count": 0, "value": 0.0, "cogs": 0.0} for k, v in SUSPECT_KINDS.items()}
+    for r in active:
+        s = summary[r["kind"]]
+        s["count"] += 1
+        s["value"] = round(s["value"] + r["value"], 2)
+        s["cogs"] = round(s["cogs"] + r["cogs"], 2)
+    return {"rows": rows, "summary": summary, "count": len(active), "value": round(sum(r["value"] for r in active), 2),
+            "cogs": round(sum(r["cogs"] for r in active), 2), "closed": len(rows) - len(active),
+            "scans_since": first_scan, "window_days": SUSPECT_WINDOW_DAYS,
+            "rules": {"stuck_ship": STUCK_SHIP_DAYS, "stuck_event": STUCK_EVENT_DAYS, "return_wait": RETURN_WAIT_DAYS,
+                      "pickup_wait": PICKUP_WAIT_DAYS}}
+
+
+@router.get("/suspecte")
+async def suspects_list(_: dict = Depends(require_admin)):
+    return await suspects()
+
+
+class ClaimBody(BaseModel):
+    status: str = Field(pattern="^(open|claimed|closed)$")
+    note: str = Field(default="", max_length=500)
+
+
+@router.put("/suspecte/{awb}")
+async def set_claim(awb: str, body: ClaimBody, request: Request, user: dict = Depends(require_admin)):
+    db = get_db()
+    if not await db.delivery_tracking.find_one({"awb": awb}, {"_id": 1}):
+        raise HTTPException(404, "AWB necunoscut")
+    await db.delivery_claims.update_one({"awb": awb}, {"$set": {
+        "awb": awb, "status": body.status, "note": body.note.strip(), "by": user["name"], "at": now_iso()}}, upsert=True)
+    await audit.log(resource_type="delivery", resource_id=awb, action=f"claim_{body.status}", actor=user,
+                    details={"note": body.note.strip()}, ip=audit.client_ip(request))
+    return {"ok": True}

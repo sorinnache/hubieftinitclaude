@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Settings2, Download, Search, AlertTriangle, PackageX, PackageCheck, Truck, Clock, Wallet, Ban, ExternalLink } from "lucide-react";
+import { RefreshCw, Settings2, Download, Search, AlertTriangle, PackageX, PackageCheck, Truck, Clock, Wallet, Ban, ExternalLink, PackageSearch, Check, Undo2, Flag } from "lucide-react";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { fmtAgo, fmtDate, glsTrackUrl, money } from "../lib/format";
@@ -83,6 +83,8 @@ export default function Livrari() {
       </div>
 
       <StatusBanners st={st} />
+
+      <Suspects store={d.shop_store} />
 
       <Card className="mb-5 flex flex-wrap items-center gap-2 p-3">
         {P.map((p) => (
@@ -419,6 +421,137 @@ function RepeatCustomers({ rows }) {
 
 const orderUrl = (store, id) => (store && id ? `https://admin.shopify.com/store/${store}/orders/${id}` : null);
 const prodText = (p) => Object.entries(p || {}).map(([t, q]) => (q > 1 ? `${q} × ${t}` : t)).join(", ");
+
+// ---------------------------------------------------------------- colete suspecte (posibil pierdute de GLS)
+const KIND_TONE = { no_return: "bg-red-50 text-red-700 ring-red-200", stuck: "bg-amber-50 text-amber-800 ring-amber-200", lost: "bg-slate-800 text-white ring-slate-800", not_picked: "bg-violet-50 text-violet-700 ring-violet-200" };
+const KIND_HELP = (r) => ({
+  no_return: `GLS spune că l-a returnat expeditorului, dar după ${r.return_wait}+ zile nu a fost scanat în depozit la „Colete refuzate”.`,
+  stuck: `Expediat de ${r.stuck_ship}+ zile, nici livrat, nici returnat, și fără nicio scanare GLS de ${r.stuck_event}+ zile.`,
+  lost: "GLS l-a marcat casat, de negăsit sau complet avariat. Se cere despăgubire.",
+  not_picked: `AWB emis de ${r.pickup_wait}+ zile, dar GLS nu are nicio scanare: fie nu a plecat din depozit, fie s-a pierdut la preluare.`,
+});
+
+function suspectsCsv(rows, labels) {
+  const head = ["AWB", "Situatie", "Comanda", "Data expedierii", "Ultimul status GLS", "Data ultimului status", "Zile fara miscare", "Client", "Localitate", "Judet", "Valoare comanda (lei)", "Cost produse (lei fara TVA)", "Produse", "Stare reclamatie", "Nota"];
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = rows.map((r) => [r.awb, labels[r.kind], r.name, fmtDate(r.ship_at), r.last_desc, r.last_event_at ? fmtDate(r.last_event_at) : "", r.idle_days ?? "", r.customer, r.city, r.county,
+    r.value.toFixed(2).replace(".", ","), r.cogs.toFixed(2).replace(".", ","), prodText(r.products), r.claim === "claimed" ? "Reclamat la GLS" : "Nereclamat", r.claim_note].map(esc).join(";"));
+  const blob = new Blob(["\ufeff" + [head.map(esc).join(";"), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `colete-suspecte-GLS_${iso(new Date())}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function Suspects({ store }) {
+  const toast = useToast();
+  const [d, setD] = useState(null);
+  const [kind, setKind] = useState("all");
+  const [showClosed, setShowClosed] = useState(false);
+  const [all, setAll] = useState(false);
+  const [edit, setEdit] = useState(null); // {row, status}
+  const load = () => api("/livrari/suspecte").then(setD).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!d) return null;
+  const labels = Object.fromEntries(Object.entries(d.summary).map(([k, v]) => [k, v.label]));
+  const help = KIND_HELP(d.rules);
+  let rows = d.rows.filter((r) => (showClosed ? r.claim === "closed" : r.claim !== "closed"));
+  if (kind !== "all") rows = rows.filter((r) => r.kind === kind);
+  const shown = all ? rows : rows.slice(0, 15);
+  const save = async (row, status, note) => {
+    try {
+      await api(`/livrari/suspecte/${row.awb}`, { method: "PUT", body: { status, note: note ?? row.claim_note ?? "" } });
+      setEdit(null); load();
+    } catch (e) { toast.error(e.message); }
+  };
+  return (
+    <Card className="mb-5 overflow-hidden">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 font-semibold"><PackageSearch className="h-4 w-4 text-red-600" /> Colete suspecte · posibil pierdute de GLS</div>
+          <div className="mt-1 text-sm text-slate-500">
+            {d.count === 0 ? `Niciun colet suspect în ultimele ${d.window_days} de zile.` : <><b className="text-slate-900">{d.count} colete</b> de verificat · valoare comenzi <b className="text-slate-900">{money(d.value)}</b> · cost produse <b className="text-slate-900">{money(d.cogs)}</b> fără TVA</>}
+            {d.count > 0 && <> · din coletele expediate în ultimele {d.window_days} de zile.</>}
+          </div>
+        </div>
+        {rows.length > 0 && <Button variant="outline" size="sm" onClick={() => suspectsCsv(rows, labels)}><Download className="h-4 w-4" /> Export pentru reclamație</Button>}
+      </div>
+      <div className="grid grid-cols-2 gap-px bg-slate-100 lg:grid-cols-4">
+        {Object.entries(d.summary).map(([k, v]) => (
+          <button key={k} onClick={() => { setKind(kind === k ? "all" : k); setAll(false); }} title={help[k]}
+            className={cx("bg-white px-5 py-3 text-left hover:bg-slate-50", kind === k && "bg-brand-50 hover:bg-brand-50")}>
+            <div className="text-xs font-medium text-slate-500">{v.label}</div>
+            <div className="mt-0.5 flex items-baseline gap-2"><span className={cx("text-2xl font-bold tabular", v.count > 0 && k !== "not_picked" && "text-red-600")}>{v.count}</span><span className="text-xs text-slate-500 tabular">{v.count > 0 && money(v.value)}</span></div>
+          </button>
+        ))}
+      </div>
+      {kind !== "all" && <div className="border-t border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-600">{help[kind]}</div>}
+      {!d.scans_since && <div className="border-t border-slate-100 bg-amber-50 px-5 py-2 text-xs text-amber-800">Depozitul nu a scanat încă niciun colet la „Colete refuzate”, așa că nu pot verifica dacă retururile ajung fizic înapoi.</div>}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto border-t border-slate-100">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-100 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                <th className="px-4 py-2.5">AWB · comandă</th><th className="px-4 py-2.5">Situație</th><th className="px-4 py-2.5">Ultimul status GLS</th>
+                <th className="px-4 py-2.5">Expediat</th><th className="px-4 py-2.5">Client</th><th className="px-4 py-2.5">Produse</th>
+                <th className="px-4 py-2.5 text-right">Valoare</th><th className="px-4 py-2.5 text-right">Cost produse</th><th className="px-4 py-2.5"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-50">
+              {shown.map((r) => (
+                <tr key={r.awb} className="align-top hover:bg-slate-50">
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <a href={glsTrackUrl(r.awb)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-brand hover:underline">{r.awb}<ExternalLink className="h-3 w-3" /></a>
+                    <div className="text-xs">{orderUrl(r.shop === "ieftinit" ? store : null, r.order_id) ? <a href={orderUrl(store, r.order_id)} target="_blank" rel="noreferrer" className="text-slate-600 hover:underline">{r.name}</a> : <span className="text-slate-600">{r.name}</span>}{r.shop !== "ieftinit" && <span className="ml-1 text-[10px] font-semibold uppercase text-slate-400">{r.shop}</span>}</div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <span className={cx("inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset", KIND_TONE[r.kind])}>{labels[r.kind]}</span>
+                    {r.claim === "claimed" && <div className="mt-1 text-[11px] font-semibold text-blue-700">Reclamat la GLS{r.claim_at && ` · ${fmtDate(r.claim_at)}`}</div>}
+                    {r.claim_note && <div className="mt-0.5 max-w-[200px] text-[11px] text-slate-500">{r.claim_note}</div>}
+                  </td>
+                  <td className="px-4 py-2.5 text-xs">
+                    <div className="max-w-[220px]">{r.last_desc}</div>
+                    <div className="text-slate-500">{r.last_event_at ? `${fmtDate(r.last_event_at)} · acum ${r.idle_days} zile` : "nicio scanare"}</div>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs tabular text-slate-600">{fmtDate(r.ship_at)}<div className="text-slate-400">acum {r.age_days} zile</div></td>
+                  <td className="px-4 py-2.5 text-xs">{r.customer}<div className="text-slate-500">{[r.city, r.county].filter(Boolean).join(", ")}</div></td>
+                  <td className="max-w-[240px] px-4 py-2.5 text-xs text-slate-600">{prodText(r.products)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold tabular">{money(r.value)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right tabular text-slate-600">{r.cogs ? money(r.cogs) : "—"}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    {r.claim === "closed"
+                      ? <button onClick={() => save(r, "open")} title="Readu în listă" className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Undo2 className="h-4 w-4" /></button>
+                      : <>
+                        <button onClick={() => setEdit({ row: r, status: "claimed", note: r.claim_note || "" })} title="Marchează ca reclamat la GLS" className={cx("rounded p-1.5 hover:bg-blue-50 hover:text-blue-700", r.claim === "claimed" ? "text-blue-600" : "text-slate-400")}><Flag className="h-4 w-4" /></button>
+                        <button onClick={() => setEdit({ row: r, status: "closed", note: r.claim_note || "" })} title="Rezolvat — scoate din listă" className="ml-1 rounded p-1.5 text-slate-400 hover:bg-emerald-50 hover:text-emerald-700"><Check className="h-4 w-4" /></button>
+                      </>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 px-5 py-2.5 text-xs text-slate-500">
+        {rows.length > 15 && <button onClick={() => setAll(!all)} className="font-semibold text-brand hover:underline">{all ? "Arată mai puține" : `Arată toate cele ${rows.length}`}</button>}
+        {(d.closed > 0 || showClosed) && <button onClick={() => { setShowClosed(!showClosed); setAll(false); }} className="hover:underline">{showClosed ? "← Înapoi la cele de verificat" : `Vezi cele ${d.closed} rezolvate`}</button>}
+        {d.scans_since && <span className="ml-auto">Retururile se verifică față de scanările din depozit, începând cu {fmtDate(d.scans_since)}.</span>}
+      </div>
+      {edit && (
+        <Modal open onClose={() => setEdit(null)} title={edit.status === "claimed" ? `Reclamat la GLS · ${edit.row.awb}` : `Rezolvat · ${edit.row.awb}`}
+          footer={<><Button variant="outline" onClick={() => setEdit(null)}>Renunță</Button><Button onClick={() => save(edit.row, edit.status, edit.note)}>Salvează</Button></>}>
+          <div className="space-y-3 text-sm">
+            <p className="text-slate-600">{edit.status === "claimed" ? "Coletul rămâne în listă, marcat ca reclamat, până îl închizi." : "Coletul iese din listă. Îl găsești la „Vezi cele rezolvate”."}</p>
+            <Field label="Notă (opțional)" hint={edit.status === "claimed" ? "De ex. numărul reclamației sau data la care ai scris." : "De ex. „despăgubit 250 lei”, „a apărut în depozit”, „livrat până la urmă”."}>
+              <Input value={edit.note} onChange={(e) => setEdit({ ...edit, note: e.target.value })} autoFocus />
+            </Field>
+          </div>
+        </Modal>
+      )}
+    </Card>
+  );
+}
 
 function csv(rows, range) {
   const head = ["Comanda", "Data expedierii", "Client", "Telefon", "Judet", "Localitate", "Valoare (lei)", "Produse", "Motiv", "AWB", "Colete", "Pierdere (lei, fara TVA)"];
