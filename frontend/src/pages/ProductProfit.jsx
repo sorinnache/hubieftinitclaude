@@ -148,90 +148,127 @@ function Ladder({ title, sub, lines, result, resultLabel }) {
   );
 }
 
+function zeroHint(r) {
+  const parts = [];
+  if (r.be_ads !== null) {
+    if (r.be_ads <= 0) return "Pierde chiar și fără reclamă: prețul nu acoperă produsul, curierul și refuzurile. Are nevoie de preț mai mare sau de vândut în set.";
+    parts.push(`reclama costă sub ${lei(r.be_ads)} pe comandă (acum ${lei(r.ads_per_order)})`);
+  }
+  if (r.be_rate !== null && r.be_rate <= 100 && r.rate !== null) parts.push(`rata de livrare e peste ${pct(r.be_rate)} (acum ${pct(r.rate)})`);
+  if (!parts.length) return "";
+  return `${r.profit < 0 ? "Ar ieși pe zero dacă" : "Rămâne pe plus cât timp"} ${parts.join(" sau ")}.`;
+}
+
 function Detail({ r, onClose, generalRate }) {
   const d = r.groups.delivered, f = r.groups.returned;
   const a = (v, n) => (n ? v / n : 0);
   const m = (v) => `−${lei(v, 2)}`;
+  const loss = r.profit < 0;
   const gross = d.gross_product + d.gross_shipping + d.gross_extras;
-  const Row = ({ l, v, hint }) => (
-    <div className="flex items-baseline justify-between gap-3 py-1.5"><div className="text-slate-600">{l}{hint && <span className="ml-1 text-xs text-slate-400">{hint}</span>}</div><div className="font-semibold tabular">{v}</div></div>
-  );
+  const courier = r.ship + r.ret + r.packing;
+  const costs = [
+    { label: "Costul produselor livrate", v: r.cogs },
+    { label: "Curier și coletare", hint: "la toate coletele trimise, și cele refuzate", v: courier },
+    { label: "Reclame", hint: "la toate comenzile plasate", v: r.ads },
+    { label: "Comision marketplace", v: r.commission },
+  ].filter((c) => c.v > 0.5);
+  const top = costs.reduce((x, c) => (c.v > (x?.v || 0) ? c : x), null);
   return (
     <Modal open onClose={onClose} title={r.title} wide>
-      <div className="space-y-6 text-sm">
-        <div className={cx("rounded-xl p-4 text-sm font-medium", r.profit < 0 ? "bg-red-50 text-red-900" : "bg-emerald-50 text-emerald-900")}>{verdict(r)}</div>
-
-        <div>
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">1 · Socoteala perioadei</div>
-          <Tally x={r} generalRate={generalRate} />
-          {r.missing_cost_units > 0 && <div className="mt-2 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{r.missing_cost_units} bucăți nu au cost de achiziție în Stocuri, deci profitul de aici e mai mare decât în realitate. Completează costul produsului.</div>}
+      <div className="space-y-5 text-sm">
+        {/* verdictul, dintr-o privire */}
+        <div className={cx("rounded-2xl px-5 py-5 text-center", loss ? "bg-red-50" : "bg-emerald-50")}>
+          <div className={cx("inline-block rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wider text-white", loss ? "bg-red-600" : "bg-emerald-600")}>{loss ? "Pe pierdere" : "Profitabil"}</div>
+          <div className={cx("mt-2 text-4xl font-black tabular tracking-tight sm:text-5xl", loss ? "text-red-600" : "text-emerald-600")}>{sgn(r.profit, 0)}</div>
+          <div className="mt-1 text-slate-600">{loss ? "pierdere" : "profit"} în perioada aleasă · <b>{sgn(r.profit_per_order)}</b> la fiecare comandă plasată</div>
         </div>
 
-        <div>
-          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">2 · De unde vin cifrele „în medie, una”</div>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {d.n > 0 ? (
-              <Ladder title="O comandă livrată" sub={`media celor ${n0(d.n)} comenzi livrate`} result={a(d.profit, d.n)} resultLabel="Rămâne la o comandă livrată"
-                lines={[
-                  { label: "Clientul plătește pentru produs", value: lei(a(d.gross_product, d.n), 2) },
-                  Math.abs(d.gross_shipping) > 0.5 && { label: d.gross_shipping >= 0 ? "+ taxa de livrare plătită de client" : "− reduceri", value: lei(a(d.gross_shipping, d.n), 2) },
-                  d.gross_extras > 0.5 && { label: "+ alte taxe", hint: "livrare prioritară, garanție", value: lei(a(d.gross_extras, d.n), 2) },
-                  { rule: true, soft: true, label: "Încasezi (cu TVA)", value: lei(a(gross, d.n), 2) },
-                  d.vat > 0.5 && { label: "− TVA, merge la stat", value: m(a(d.vat, d.n)) },
-                  { rule: true, label: "Venit fără TVA", value: lei(a(d.revenue, d.n), 2) },
-                  { label: "− costul produsului", hint: "fără TVA", value: m(a(d.cogs, d.n)) },
-                  { label: "− curierul plătit de tine", value: m(a(d.ship, d.n)) },
-                  d.packing > 0.5 && { label: "− coletarea", value: m(a(d.packing, d.n)) },
-                  { label: "− reclama care a adus comanda", value: m(a(d.ads, d.n)) },
-                  d.commission > 0.5 && { label: "− comisionul marketplace", value: m(a(d.commission, d.n)) },
-                ]} />
-            ) : <div className="rounded-xl p-4 text-slate-500 ring-1 ring-slate-200">Nicio comandă livrată în perioadă.</div>}
-            {f.n > 0 ? (
-              <Ladder title="O comandă refuzată" sub={`media celor ${n0(f.n)} comenzi refuzate`} result={a(f.profit, f.n)} resultLabel="Pierzi la o comandă refuzată"
-                lines={[
-                  { label: "Încasezi", value: lei(0, 2) },
-                  { label: "Costul produsului", hint: "se întoarce în stoc", value: f.cogs > 0.5 ? m(a(f.cogs, f.n)) : lei(0, 2) },
-                  { rule: true, label: "Rămâi cu cheltuielile:", value: "" },
-                  { label: "− curierul dus", value: m(a(f.ship, f.n)) },
-                  { label: "− curierul retur", hint: f.ret < 0.5 ? "nesetat în Analiza livrări → Costuri" : "", value: m(a(f.ret, f.n)) },
-                  f.packing > 0.5 && { label: "− coletarea", value: m(a(f.packing, f.n)) },
-                  { label: "− reclama care a adus comanda", value: m(a(f.ads, f.n)) },
-                ]} />
-            ) : <div className="rounded-xl p-4 text-slate-500 ring-1 ring-slate-200">Nicio comandă refuzată în perioadă.</div>}
+        <div className="grid grid-cols-4 gap-2 text-center">
+          {[["Comenzi", r.orders], ["Livrate", r.delivered], ["Refuzate", r.returned + r.lost], ["Rată de livrare", pct(r.rate)]].map(([l, v]) => (
+            <div key={l} className="rounded-xl bg-slate-50 px-2 py-2.5"><div className="text-xl font-bold tabular">{typeof v === "number" ? n0(v) : v}</div><div className="text-xs text-slate-500">{l}</div></div>
+          ))}
+        </div>
+
+        {/* banii: ce a intrat, ce a ieșit, ce a rămas */}
+        <div className="rounded-2xl ring-1 ring-slate-200">
+          <div className="flex items-baseline justify-between gap-3 px-5 py-3">
+            <div><div className="font-semibold">Ai încasat de la clienți</div><div className="text-xs text-slate-500">fără TVA, cu tot cu taxa de livrare plătită de client</div></div>
+            <div className="text-lg font-bold tabular">{lei(r.revenue)}</div>
           </div>
-          <div className="mt-2 text-xs text-slate-500">Reclama: {lei(r.ads_per_order, 2)} pe fiecare comandă plasată — media lunii pe site, nu costul real al reclamei acestui produs. Dacă produsul e într-o comandă cu alte produse, primește din curier, coletare și reclamă doar partea lui.</div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
-          <div>
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">3 · Ca să fie pe zero</div>
-            <div className="divide-y divide-slate-100">
-              <Row l="Reclama maximă pe comandă plasată" hint={`acum ${lei(r.ads_per_order, 2)}`} v={r.be_ads === null ? "—" : r.be_ads <= 0 ? "pierde și cu reclamă 0" : lei(r.be_ads, 2)} />
-              <Row l="Rata de livrare minimă" hint={`acum ${pct(r.rate)}`} v={r.be_rate === null ? "—" : r.be_rate > 100 ? "imposibil (peste 100%)" : pct(r.be_rate)} />
+          {costs.map((c) => (
+            <div key={c.label} className="flex items-baseline justify-between gap-3 border-t border-slate-100 px-5 py-2.5">
+              <div className="text-slate-700">− {c.label}{c === top && costs.length > 1 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">cel mai mare cost</span>}{c.hint && <div className="text-xs text-slate-400">{c.hint}</div>}</div>
+              <div className="tabular text-slate-800">{lei(c.v)}</div>
             </div>
-          </div>
-          <div>
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Totaluri</div>
-            <div className="divide-y divide-slate-100">
-              <Row l="Venit fără TVA" v={lei(r.revenue)} />
-              <Row l="Bucăți livrate" v={n0(r.units_delivered)} />
-            </div>
+          ))}
+          <div className={cx("flex items-baseline justify-between gap-3 rounded-b-2xl px-5 py-3 text-base font-bold", loss ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700")}>
+            <div>= {loss ? "Pierdere" : "Profit"}</div><div className="tabular">{sgn(r.profit, 0)}</div>
           </div>
         </div>
 
-        {r.variants.length > 1 && (
-          <div>
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Pe variante</div>
-            <table className="w-full text-sm">
-              <thead><tr className="border-b border-slate-100 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400"><th className="py-2">Variantă</th><th className="py-2 text-right">Buc. comandate</th><th className="py-2 text-right">Buc. livrate</th><th className="py-2 text-right">Cost / buc.</th><th className="py-2 text-right">Venit</th><th className="py-2 text-right">Profit</th></tr></thead>
-              <tbody className="divide-y divide-slate-50">
-                {r.variants.map((v) => (
-                  <tr key={v.variant_id}><td className="py-2">{v.title || "—"}<span className="ml-2 font-mono text-xs text-slate-400">{v.sku}</span></td><td className="py-2 text-right tabular">{n0(v.units)}</td><td className="py-2 text-right tabular">{n0(v.units_delivered)}</td><td className="py-2 text-right tabular">{v.unit_cost ? lei(v.unit_cost, 2) : <span className="text-amber-600">lipsă</span>}</td><td className="py-2 text-right tabular">{lei(v.revenue)}</td><td className={cx("py-2 text-right font-semibold tabular", v.profit < 0 ? "text-red-600" : "text-emerald-600")}>{lei(v.profit)}</td></tr>
-                ))}
-              </tbody>
-            </table>
+        {/* de ce */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl bg-slate-50 px-4 py-3">
+            <div className="text-xs text-slate-500">La o comandă livrată</div>
+            <div className={cx("text-xl font-bold tabular", tone(a(d.profit, d.n)))}>{d.n ? sgn(a(d.profit, d.n)) : "—"}</div>
           </div>
-        )}
+          <div className="rounded-xl bg-slate-50 px-4 py-3">
+            <div className="text-xs text-slate-500">La o comandă refuzată</div>
+            <div className={cx("text-xl font-bold tabular", tone(a(f.profit, f.n)))}>{f.n ? sgn(a(f.profit, f.n)) : "—"}</div>
+          </div>
+        </div>
+        {zeroHint(r) && <div className="text-slate-700">{zeroHint(r)}</div>}
+        {r.pending > 0 && <div className="text-xs text-slate-500">{n0(r.pending)} comenzi sunt încă pe drum; pentru ele am estimat câte se vor livra ({sgn(r.est_profit, 0)} din total e estimare).</div>}
+        {r.missing_cost_units > 0 && <div className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{r.missing_cost_units} bucăți nu au cost de achiziție în Stocuri, deci profitul real e mai mic decât cel de aici.</div>}
+
+        {/* pentru cine vrea să verifice calculul */}
+        <details className="rounded-xl ring-1 ring-slate-200">
+          <summary className="cursor-pointer select-none px-4 py-3 font-medium text-slate-700">Vezi calculul în detaliu</summary>
+          <div className="space-y-5 border-t border-slate-100 px-4 py-4">
+            <Tally x={r} generalRate={generalRate} />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {d.n > 0 && (
+                <Ladder title="O comandă livrată" sub={`media celor ${n0(d.n)} comenzi livrate`} result={a(d.profit, d.n)} resultLabel="Rămâne la o comandă livrată"
+                  lines={[
+                    { label: "Clientul plătește pentru produs", value: lei(a(d.gross_product, d.n), 2) },
+                    Math.abs(d.gross_shipping) > 0.5 && { label: d.gross_shipping >= 0 ? "+ taxa de livrare plătită de client" : "− reduceri", value: lei(a(d.gross_shipping, d.n), 2) },
+                    d.gross_extras > 0.5 && { label: "+ alte taxe", hint: "livrare prioritară, garanție", value: lei(a(d.gross_extras, d.n), 2) },
+                    { rule: true, soft: true, label: "Încasezi (cu TVA)", value: lei(a(gross, d.n), 2) },
+                    d.vat > 0.5 && { label: "− TVA, merge la stat", value: m(a(d.vat, d.n)) },
+                    { rule: true, label: "Venit fără TVA", value: lei(a(d.revenue, d.n), 2) },
+                    { label: "− costul produsului", hint: "fără TVA", value: m(a(d.cogs, d.n)) },
+                    { label: "− curierul plătit de tine", value: m(a(d.ship, d.n)) },
+                    d.packing > 0.5 && { label: "− coletarea", value: m(a(d.packing, d.n)) },
+                    { label: "− reclama", value: m(a(d.ads, d.n)) },
+                    d.commission > 0.5 && { label: "− comisionul marketplace", value: m(a(d.commission, d.n)) },
+                  ]} />
+              )}
+              {f.n > 0 && (
+                <Ladder title="O comandă refuzată" sub={`media celor ${n0(f.n)} comenzi refuzate`} result={a(f.profit, f.n)} resultLabel="Pierzi la o comandă refuzată"
+                  lines={[
+                    { label: "Încasezi", value: lei(0, 2) },
+                    { label: "Costul produsului", hint: "se întoarce în stoc", value: f.cogs > 0.5 ? m(a(f.cogs, f.n)) : lei(0, 2) },
+                    { rule: true, label: "Rămâi cu cheltuielile:", value: "" },
+                    { label: "− curierul dus", value: m(a(f.ship, f.n)) },
+                    { label: "− curierul retur", hint: f.ret < 0.5 ? "nesetat în Analiza livrări" : "", value: m(a(f.ret, f.n)) },
+                    f.packing > 0.5 && { label: "− coletarea", value: m(a(f.packing, f.n)) },
+                    { label: "− reclama", value: m(a(f.ads, f.n)) },
+                  ]} />
+              )}
+            </div>
+            {r.variants.length > 1 && (
+              <table className="w-full text-sm">
+                <thead><tr className="border-b border-slate-100 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400"><th className="py-2">Variantă</th><th className="py-2 text-right">Buc. livrate</th><th className="py-2 text-right">Cost / buc.</th><th className="py-2 text-right">Profit</th></tr></thead>
+                <tbody className="divide-y divide-slate-50">
+                  {r.variants.map((v) => (
+                    <tr key={v.variant_id}><td className="py-2">{v.title || "—"}<span className="ml-2 font-mono text-xs text-slate-400">{v.sku}</span></td><td className="py-2 text-right tabular">{n0(v.units_delivered)}</td><td className="py-2 text-right tabular">{v.unit_cost ? lei(v.unit_cost, 2) : <span className="text-amber-600">lipsă</span>}</td><td className={cx("py-2 text-right font-semibold tabular", v.profit < 0 ? "text-red-600" : "text-emerald-600")}>{lei(v.profit)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <div className="text-xs text-slate-500">Reclama e media lunii pe site ({lei(r.ads_per_order, 2)} pe comandă plasată), nu costul real al reclamei acestui produs.</div>
+          </div>
+        </details>
       </div>
     </Modal>
   );
@@ -337,16 +374,10 @@ export default function ProductProfit() {
           <Kpi icon={TrendingDown} label="Produse pe pierdere" value={n0(d.losers.count)} tone={d.losers.count ? "red" : undefined} sub={d.losers.count ? `pierd împreună ${lei(Math.abs(d.losers.loss))} · ${n0(d.winners.count)} produse pe plus` : "niciun produs pe minus"} />
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-5 2xl:grid-cols-2">
-          <Card className="p-5">
-            <div className="mb-2 font-semibold">Socoteala perioadei — toate produsele</div>
-            <Tally x={T} generalRate={d.general_rate} total />
-          </Card>
-          <Card className="p-5">
-            <div className="mb-3 font-semibold">Unde se duc banii din venit</div>
-            <Breakdown x={T} />
-          </Card>
-        </div>
+        <Card className="mt-5 p-5">
+          <div className="mb-3 font-semibold">Unde se duc banii din venit — toate produsele</div>
+          <Breakdown x={T} />
+        </Card>
 
         <Card className="mt-5 overflow-hidden">
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-3">
