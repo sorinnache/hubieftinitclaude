@@ -90,7 +90,7 @@ def _blank() -> dict:
     return {"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0,
             "units": 0, "units_delivered": 0, "missing_cost_units": 0,
             # sume exacte pe comandă (pentru praguri): marja la o livrare, costul fix la o expediere, returul
-            "_m": 0.0, "_fix": 0.0, "_ret": 0.0, "_w_del": 0.0, "_w_ship": 0.0, "_w_ret": 0.0, "_w": 0.0,
+            "_m": 0.0, "_fix": 0.0, "_ret": 0.0, "_w_del": 0, "_w_ship": 0, "_w_ret": 0, "_w": 0,
             **{k: 0.0 for k in MONEY}}
 
 
@@ -151,8 +151,13 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 and int(l.get("qty") or 0) > 0]
         if not prod:
             prod = [{"variant_id": "", "qty": 1, "name": "(comenzi fără produs din stoc)", "value": 1.0}]
+        # ponderea fiecărui produs în comandă = valoarea lui (preț × bucăți). Un cadou cu preț 0 nu ia nimic din venit.
         ws = [float(l.get("value") or 0) for l in prod]
-        if not all(w > 0 for w in ws):           # comenzi vechi fără valoare pe linie: după numărul de bucăți
+        if sum(ws) <= 0:
+            # comenzi vechi, aduse înainte să salvăm valoarea pe linie: după costul de achiziție (aproape de raportul prețurilor)
+            ws = [float(_stock.cost_at(variants.get(l["variant_id"]) or {}, o.get("created_at")) or 0) * int(l.get("qty") or 1)
+                  if l.get("variant_id") else 0.0 for l in prod]
+        if sum(ws) <= 0:
             ws = [float(l.get("qty") or 1) for l in prod]
         tot_w = sum(ws) or 1.0
         mc = await month_ctx(_month(o["created_at"]), shop_key)
@@ -199,6 +204,10 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
     for r in recs:
         o, out = r["o"], r["out"]
         T_orders[out] += 1
+        T["_w"] += 1
+        T["_w_ship"] += 1 if (r["parcels"] > 0 or out == "pending") else 0
+        T["_w_del"] += 1 if out == "delivered" else 0
+        T["_w_ret"] += 1 if out == "returned" else 0
         seen = set()
         for l, w in zip(r["prod"], r["ws"]):
             share = w / r["tot_w"]
@@ -244,17 +253,13 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 for key in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit", "est_profit"):
                     tgt[key] += vals[key]
                 tgt["units"] += qty
-                tgt["_w"] += share
                 if shipped:
                     tgt["_fix"] += fix
-                    tgt["_w_ship"] += share
                 if out == "delivered":
                     tgt["_m"] += m_del
-                    tgt["_w_del"] += share
                     tgt["units_delivered"] += qty
                 if out == "returned":
                     tgt["_ret"] += ret
-                    tgt["_w_ret"] += share
                 if not unit_cost and l.get("variant_id"):
                     tgt["missing_cost_units"] += qty
             if out == "delivered":
@@ -263,6 +268,11 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 seen.add(p)
                 acc["orders"] += 1
                 acc[out] += 1
+                # numărători pentru „pe o comandă”: o comandă care conține produsul contează o dată
+                acc["_w"] += 1
+                acc["_w_ship"] += 1 if shipped else 0
+                acc["_w_del"] += 1 if out == "delivered" else 0
+                acc["_w_ret"] += 1 if out == "returned" else 0
                 if r["parcels"] > 0:
                     acc["shipped"] += 1
     for out, n in T_orders.items():
