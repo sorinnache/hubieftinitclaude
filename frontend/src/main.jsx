@@ -21,6 +21,7 @@ import PickingRun from "./pages/PickingRun";
 import Dashboard from "./pages/Dashboard";
 import RefusedRun from "./pages/RefusedRun";
 import Forecast from "./pages/Forecast";
+import ProductProfit from "./pages/ProductProfit";
 import SupplierInvoices from "./pages/SupplierInvoices";
 import PublicReturn from "./pages/PublicReturn";
 import PublicService from "./pages/PublicService";
@@ -62,6 +63,7 @@ function App() {
       <Route path="/estimare" element={<Protected><Forecast /></Protected>} />
       <Route path="/facturi-furnizori" element={<Protected><SupplierInvoices /></Protected>} />
       <Route path="/profit" element={<Protected><Profit /></Protected>} />
+      <Route path="/profit-produse" element={<Protected><ProductProfit /></Protected>} />
       <Route path="/livrari" element={<Protected><Livrari /></Protected>} />
       <Route path="/istoric" element={<Protected><Activity /></Protected>} />
       <Route path="/setari" element={<Protected><Settings /></Protected>} />

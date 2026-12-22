@@ -123,7 +123,7 @@ async def process(pkg: dict, stock_settings: dict, start_at: str, cache: dict) -
             vat_rates.append(float(li["vatRate"]))
         row = {"variant_id": vid or "", "qty": qty, "name": li.get("productName") or "", "title": li.get("productName") or "",
                "sku": li.get("stockCode") or li.get("barcode") or "", "line_id": str(li.get("lineId") or ""),
-               "commission_rate": rate, "sold_qty": sold, "pack_qty": pack}
+               "commission_rate": rate, "sold_qty": sold, "pack_qty": pack, "value": round(net_line, 2)}
         items.append(row)
         if not cancelled:
             lines.append(row)

@@ -1,0 +1,326 @@
+"""Profit produse (doar admin): cât câștigă firma din fiecare produs, după TOATE costurile care țin de comandă.
+
+Perioada = comenzile PLASATE în interval (ca în modulul Profit). Pentru fiecare comandă:
+  * venit (fără TVA) — doar dacă a fost livrată;
+  * cost produse — doar dacă a fost livrată (la refuz marfa se întoarce în stoc) sau pierdută de curier;
+  * curier dus + coletare — pentru orice comandă expediată; curier retur — pentru cele refuzate;
+  * reclame — pentru ORICE comandă plasată (și anulată, și refuzată): costul mediu pe comandă al lunii, pe site
+    (reclamele lunii de pe site / comenzile plasate pe site în luna aceea);
+  * comision marketplace — Trendyol, la comenzile livrate.
+Într-o comandă cu mai multe produse, venitul și costurile comenzii se împart pe produse după valoarea lor.
+Liniile fără stoc (garanții, livrare prioritară) nu sunt produse: valoarea lor se adaugă produselor din comandă.
+
+Comenzile încă nelivrate se estimează cu rata de livrare a produsului (din comenzile lui deja finalizate), ca perioadele
+recente să nu arate pierdere doar pentru că banii nu au venit încă.
+
+Rezultatul este CONTRIBUȚIA produsului: nu include costurile fixe ale firmei și impozitul (acelea sunt în modulul Profit).
+"""
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from . import deliveries, profit, shopify
+from . import stock as _stock
+from .auth import require_admin
+from .db import get_db
+
+router = APIRouter(prefix="/profit-produse", tags=["Profit produse"])
+TZ = ZoneInfo("Europe/Bucharest")
+MIN_FINAL = 8          # sub atâtea comenzi finalizate, rata produsului nu e de încredere → folosim rata generală
+MONEY = ("revenue", "cogs", "ship", "ret", "packing", "ads", "commission", "profit", "est_profit")
+
+
+def _bounds(frm: str, to: str) -> tuple[str, str]:
+    try:
+        a = datetime.fromisoformat(frm).replace(tzinfo=TZ)
+        b = datetime.fromisoformat(to).replace(tzinfo=TZ) + timedelta(days=1)
+    except ValueError:
+        raise HTTPException(400, "Interval invalid")
+    if b <= a or (b - a).days > 400:
+        raise HTTPException(400, "Interval invalid (maxim 400 de zile)")
+    f = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    return f(a), f(b)
+
+
+def _month(iso: str) -> str:
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(TZ).strftime("%Y-%m")
+
+
+def _outcome(o: dict, trk: dict, now: datetime, stale_days: int) -> str:
+    """delivered | returned | lost | stale | pending | cancelled"""
+    fs = [f for f in o.get("fulfillments") or [] if f.get("status") == "SUCCESS"]
+    if o.get("delivered_at") and not o.get("cancelled"):
+        return "delivered"
+    if not fs:
+        return "cancelled" if o.get("cancelled") else "pending"
+    if o.get("shop") == shopify.TRENDYOL:
+        return "returned" if o.get("cancelled") else "pending"
+    outs = []
+    for f in fs:
+        if f.get("display") == "DELIVERED":
+            outs.append("delivered")
+            continue
+        r = [t.get("outcome") for t in (trk.get(a) for a in f.get("awbs") or []) if t]
+        if "returned" in r:
+            outs.append("returned")
+        elif "delivered" in r:
+            outs.append("delivered")
+        elif "lost" in r:
+            outs.append("lost")
+        elif f.get("display") in ("FAILURE", "NOT_DELIVERED"):
+            outs.append("returned")
+        else:
+            outs.append("pending")
+    if "delivered" in outs:
+        return "delivered" if not o.get("cancelled") else "returned"
+    if "returned" in outs:
+        return "returned"
+    if "lost" in outs:
+        return "lost"
+    if o.get("cancelled"):
+        return "returned"   # expediată și apoi anulată, fără rezultat de la curier
+    ship_at = min((deliveries._dt(f.get("created_at")) for f in fs if deliveries._dt(f.get("created_at"))), default=None)
+    return "stale" if ship_at and now - ship_at > timedelta(days=stale_days) else "pending"
+
+
+def _blank() -> dict:
+    return {"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0,
+            "units": 0, "units_delivered": 0, "missing_cost_units": 0,
+            # sume exacte pe comandă (pentru praguri): marja la o livrare, costul fix la o expediere, returul
+            "_m": 0.0, "_fix": 0.0, "_ret": 0.0, "_w_del": 0.0, "_w_ship": 0.0, "_w_ret": 0.0, "_w": 0.0,
+            **{k: 0.0 for k in MONEY}}
+
+
+async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
+    db = get_db()
+    a, b = _bounds(frm, to)
+    s = await profit.get_settings()
+    ds = await deliveries.get_settings()
+    now = datetime.now(timezone.utc)
+    payer = bool(s["vat_payer"])
+    vat = float(s["vat_rate"]) / 100
+    by_shop = {**profit.DEFAULTS["vat_rate_by_shop"], **(s.get("vat_rate_by_shop") or {})}
+
+    def vat_of(k_: str) -> float:
+        return float(by_shop[k_]) / 100 if k_ != shopify.MAIN and by_shop.get(k_) is not None else vat
+    k = 1.0 if payer else 1 + vat
+    ret_cost = float(ds.get("return_cost") or 0)
+    ty_ship = float(s.get("trendyol_shipping_cost") or 0)
+    stale_days = int(ds.get("stale_days") or 30)
+
+    variants = {v["variant_id"]: v for v in await db.stock_variants.find(
+        {}, {"_id": 0, "variant_id": 1, "product_id": 1, "product_title": 1, "variant_title": 1, "sku": 1, "image": 1,
+             "cost": 1, "cost_history": 1, "untracked": 1, "shop": 1}).to_list(60000)}
+
+    sf = shopify.shop_filter(shop) if shop else {}
+    orders = await db.profit_orders.find(
+        {"created_at": {"$gte": a, "$lt": b}, "test": {"$ne": True}, **sf},
+        {"_id": 0, "order_id": 1, "name": 1, "shop": 1, "created_at": 1, "total": 1, "total_original": 1, "lines": 1,
+         "items": 1, "fulfillments": 1, "delivered_at": 1, "cancelled": 1, "commission": 1}).to_list(None)
+    awbs = list({x for o in orders for f in o.get("fulfillments") or [] for x in (f.get("awbs") or [])})
+    trk = {}
+    for i in range(0, len(awbs), 5000):
+        async for t in db.delivery_tracking.find({"awb": {"$in": awbs[i:i + 5000]}}, {"_id": 0, "awb": 1, "outcome": 1}):
+            trk[t["awb"]] = t
+
+    # costul reclamei pe comandă, pe lună și pe site
+    months: dict[str, dict] = {}
+
+    async def month_ctx(period: str, shop_key: str) -> dict:
+        m = months.setdefault(period, {"inp": await profit._month_inputs(period), "cpa": {}})
+        if shop_key not in m["cpa"]:
+            ma, mb = profit._month_bounds(period)
+            n = await db.profit_orders.count_documents({"created_at": {"$gte": ma, "$lt": mb}, "test": {"$ne": True},
+                                                        **shopify.shop_filter(shop_key)})
+            ads = sum(profit._ads_for(m["inp"], shop_key).values())
+            m["cpa"][shop_key] = {"ads": ads, "orders": n, "cpa": ads / n if n else 0.0}
+        return m
+
+    # ---- pasul 1: fiecare comandă → părți pe produse
+    recs = []
+    for o in orders:
+        shop_key = o.get("shop") or shopify.MAIN
+        out = _outcome(o, trk, now, stale_days)
+        lines = o.get("lines") or []
+        if out != "delivered" or not lines:
+            lines = o.get("items") or lines      # comenzile anulate / refuzate au cantitățile curente pe 0
+        prod = [l for l in lines if l.get("variant_id") and not (variants.get(l["variant_id"]) or {}).get("untracked")
+                and int(l.get("qty") or 0) > 0]
+        if not prod:
+            prod = [{"variant_id": "", "qty": 1, "name": "(comenzi fără produs din stoc)", "value": 1.0}]
+        ws = [float(l.get("value") or 0) for l in prod]
+        if not all(w > 0 for w in ws):           # comenzi vechi fără valoare pe linie: după numărul de bucăți
+            ws = [float(l.get("qty") or 1) for l in prod]
+        tot_w = sum(ws) or 1.0
+        mc = await month_ctx(_month(o["created_at"]), shop_key)
+        inp = mc["inp"]
+        ov = vat_of(shop_key)
+        parcel_cost = float(inp["parcel_cost"] if inp.get("parcel_cost") is not None else s["parcel_cost"])
+        shipping = ty_ship if shop_key == shopify.TRENDYOL else \
+            float(inp["shipping_cost"] if inp.get("shipping_cost") is not None else s.get("shipping_cost") or 0)
+        parcels = sum(1 for f in o.get("fulfillments") or [] if f.get("status") == "SUCCESS")
+        total = float(o.get("total") or 0) if out == "delivered" else float(o.get("total_original") or o.get("total") or 0)
+        recs.append({
+            "o": o, "out": out, "shop": shop_key, "prod": prod, "ws": ws, "tot_w": tot_w, "parcels": parcels,
+            "revenue": total / (1 + ov) if payer else total,
+            "cogs_f": 1.0 if payer else 1 + ov,
+            "pack1": parcel_cost * k, "ship1": shipping * k,
+            "ret1": (0.0 if shop_key == shopify.TRENDYOL else ret_cost) * k,
+            "ads": mc["cpa"][shop_key]["cpa"] * k, "commission": float(o.get("commission") or 0) * k,
+        })
+
+    def pid_of(l: dict) -> str:
+        v = variants.get(l.get("variant_id")) or {}
+        return v.get("product_id") or (f"v{l['variant_id']}" if l.get("variant_id") else "~none")
+
+    # ---- rata de livrare pe produs (din comenzile finalizate) — pentru estimarea celor în curs
+    fin = defaultdict(lambda: [0, 0])
+    g_del = g_fin = 0
+    for r in recs:
+        if r["out"] in ("delivered", "returned", "lost"):
+            g_fin += 1
+            g_del += r["out"] == "delivered"
+            for p in {pid_of(l) for l in r["prod"]}:
+                fin[p][1] += 1
+                fin[p][0] += r["out"] == "delivered"
+    g_rate = g_del / g_fin if g_fin else 0.85
+
+    def rate_of(p: str) -> float:
+        d, n = fin[p]
+        return d / n if n >= MIN_FINAL else g_rate
+
+    # ---- pasul 2: adunare pe produse
+    P: dict[str, dict] = {}
+    T = _blank()
+    T_orders = defaultdict(int)
+    for r in recs:
+        o, out = r["o"], r["out"]
+        T_orders[out] += 1
+        seen = set()
+        for l, w in zip(r["prod"], r["ws"]):
+            share = w / r["tot_w"]
+            p = pid_of(l)
+            v = variants.get(l.get("variant_id")) or {}
+            acc = P.get(p)
+            if acc is None:
+                acc = P[p] = {**_blank(), "id": p, "title": v.get("product_title") or l.get("title") or l.get("name") or "(fără nume)",
+                              "image": v.get("image"), "shops": set(), "variants": {}}
+            if not acc["image"] and v.get("image"):
+                acc["image"] = v["image"]
+            acc["shops"].add(r["shop"])
+            qty = int(l.get("qty") or 0)
+            c = _stock.cost_at(v, o.get("created_at")) if v else None
+            unit_cost = float(c) if c and float(c) > 0 else 0.0
+            line_cogs = unit_cost * qty * r["cogs_f"]
+            # probabilitatea de livrare a comenzii, văzută din acest produs
+            pd = 1.0 if out == "delivered" else rate_of(p) if out == "pending" else 0.0
+            shipped = r["parcels"] > 0 or out == "pending"
+            n_par = r["parcels"] or (1 if out == "pending" else 0)
+            rev = r["revenue"] * share
+            m_del = rev - line_cogs - r["commission"] * share          # ce rămâne dintr-o livrare, înainte de transport și reclame
+            fix = (r["ship1"] + r["pack1"]) * n_par * share            # se plătește la orice expediere
+            ret = r["ret1"] * n_par * share                            # se plătește doar la refuz
+            ads = r["ads"] * share
+            p_ret = 1.0 if out in ("returned",) else (1 - pd) if out == "pending" else 0.0
+            vals = {
+                "revenue": rev * pd, "cogs": line_cogs * (pd if out != "lost" else 1.0),
+                "commission": r["commission"] * share * pd,
+                "ship": r["ship1"] * n_par * share, "packing": r["pack1"] * n_par * share, "ret": ret * p_ret, "ads": ads,
+            }
+            vals["profit"] = vals["revenue"] - vals["cogs"] - vals["commission"] - vals["ship"] - vals["packing"] - vals["ret"] - vals["ads"]
+            vals["est_profit"] = vals["profit"] if out == "pending" else 0.0
+            va = acc["variants"].setdefault(l.get("variant_id") or "", {
+                "variant_id": l.get("variant_id") or "", "title": v.get("variant_title") or "", "sku": v.get("sku") or l.get("sku") or "",
+                "units": 0, "units_delivered": 0, "revenue": 0.0, "profit": 0.0, "unit_cost": unit_cost})
+            va["units"] += qty
+            va["revenue"] += vals["revenue"]
+            va["profit"] += vals["profit"]
+            if unit_cost:
+                va["unit_cost"] = unit_cost
+            for tgt in (acc, T):
+                for key in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit", "est_profit"):
+                    tgt[key] += vals[key]
+                tgt["units"] += qty
+                tgt["_w"] += share
+                if shipped:
+                    tgt["_fix"] += fix
+                    tgt["_w_ship"] += share
+                if out == "delivered":
+                    tgt["_m"] += m_del
+                    tgt["_w_del"] += share
+                    tgt["units_delivered"] += qty
+                if out == "returned":
+                    tgt["_ret"] += ret
+                    tgt["_w_ret"] += share
+                if not unit_cost and l.get("variant_id"):
+                    tgt["missing_cost_units"] += qty
+            if out == "delivered":
+                va["units_delivered"] += qty
+            if p not in seen:                    # o comandă se numără o dată pe produs
+                seen.add(p)
+                acc["orders"] += 1
+                acc[out] += 1
+                if r["parcels"] > 0:
+                    acc["shipped"] += 1
+    for out, n in T_orders.items():
+        T[out] += n
+    T["orders"] = len(recs)
+    T["shipped"] = sum(1 for r in recs if r["parcels"] > 0)
+
+    def finish(x: dict) -> dict:
+        final = x["delivered"] + x["returned"] + x["lost"]
+        x["rate"] = round(x["delivered"] / final * 100, 1) if final else None
+        x["courier"] = x["ship"] + x["ret"]
+        x["margin"] = round(x["profit"] / x["revenue"] * 100, 1) if x["revenue"] > 0 else None
+        x["profit_per_order"] = round(x["profit"] / x["orders"], 2) if x["orders"] else 0.0
+        x["ads_per_order"] = round(x["ads"] / x["_w"], 2) if x["_w"] else 0.0
+        x["ads_per_delivered"] = round(x["ads"] / x["_w_del"], 2) if x["_w_del"] else None
+        # praguri: cât poate costa reclama pe o comandă plasată și ce rată de livrare e nevoie ca produsul să fie pe zero
+        x["be_ads"] = round((x["profit"] + x["ads"]) / x["_w"], 2) if x["_w"] else None
+        m = x["_m"] / x["_w_del"] if x["_w_del"] else None            # marja unei livrări
+        fixc = x["_fix"] / x["_w_ship"] if x["_w_ship"] else 0.0      # curier + coletare la o expediere
+        retc = x["_ret"] / x["_w_ret"] if x["_w_ret"] else 0.0        # curier retur la un refuz
+        ads_ship = x["ads"] / x["_w_ship"] if x["_w_ship"] else 0.0   # reclama „dusă” de o comandă expediată
+        x["unit"] = {"margin": round(m, 2) if m is not None else None, "fixed": round(fixc, 2), "ret": round(retc, 2),
+                     "ads_shipped": round(ads_ship, 2)}
+        x["be_rate"] = None
+        if m is not None and m + retc > 0:
+            x["be_rate"] = round(min(999.0, (fixc + retc + ads_ship) / (m + retc) * 100), 1)
+        for key in list(x):
+            if key.startswith("_"):
+                del x[key]
+        for key in MONEY + ("courier",):
+            x[key] = round(x[key], 2)
+        return x
+
+    rows = []
+    for acc in P.values():
+        acc["shops"] = sorted(acc["shops"])
+        acc["variants"] = sorted(({**v, "revenue": round(v["revenue"], 2), "profit": round(v["profit"], 2)} for v in acc["variants"].values()),
+                                 key=lambda v: -v["units"])
+        rows.append(finish(acc))
+    rows.sort(key=lambda r: r["profit"])
+    T = finish(T)
+    losers = [r for r in rows if r["profit"] < 0]
+    ads_months = [{"period": p, "shop": sk, **c, "cpa": round(c["cpa"], 2)} for p, m in sorted(months.items()) for sk, c in m["cpa"].items()]
+    return {
+        "from": frm, "to": to, "shop": shop, "products": rows, "totals": T,
+        "losers": {"count": len(losers), "loss": round(sum(r["profit"] for r in losers), 2)},
+        "winners": {"count": sum(1 for r in rows if r["profit"] > 0), "profit": round(sum(r["profit"] for r in rows if r["profit"] > 0), 2)},
+        "general_rate": round(g_rate * 100, 1), "ads_months": ads_months,
+        "no_ads": sorted({m["period"] for m in ads_months if not m["ads"] and m["shop"] != shopify.TRENDYOL and m["orders"]}),
+        "costs": {"return": ret_cost, "trendyol_shipping": ty_ship, "vat_payer": payer},
+        "line_values": {"running": bool(s.get("line_values_running")), "done": bool(s.get("line_values_done")),
+                        "count": int(s.get("line_values_count") or 0)},
+        "sites": shopify.channels(),
+    }
+
+
+@router.get("")
+async def product_profit(frm: str, to: str, shop: Optional[str] = None, _: dict = Depends(require_admin)):
+    if shop and shop not in shopify.channel_keys():
+        raise HTTPException(400, "Site necunoscut")
+    return await compute(frm, to, shop or None)

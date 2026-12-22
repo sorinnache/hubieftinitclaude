@@ -49,7 +49,7 @@ query P($q: String!, $after: String) {
       currentTotalPriceSet { shopMoney { amount } }
       totalPriceSet { shopMoney { amount } }
       shippingAddress { name phone city province provinceCode }
-      lineItems(first: 15) { nodes { name title sku quantity currentQuantity variant { id } } }
+      lineItems(first: 15) { nodes { name title sku quantity currentQuantity variant { id } originalUnitPriceSet { shopMoney { amount } } } }
       fulfillments(first: 4) { createdAt status displayStatus deliveredAt trackingInfo(first: 2) { number } }
     }
   }
@@ -71,6 +71,14 @@ async def _set(**f):
 
 
 # ------------------------------------------------------------------ sincronizare comenzi
+def _unit(li: dict) -> float:
+    """Prețul de listă al unei bucăți (cu TVA). Îl folosim doar ca pondere, ca să împărțim valoarea comenzii pe produse."""
+    try:
+        return float((((li.get("originalUnitPriceSet") or {}).get("shopMoney") or {}).get("amount")) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 async def _save(node: dict):
     lines = []
     for li in (node.get("lineItems") or {}).get("nodes") or []:
@@ -78,14 +86,14 @@ async def _save(node: dict):
         if q <= 0:
             continue
         lines.append({"variant_id": _tail((li.get("variant") or {}).get("id")), "qty": q,
-                      "name": li.get("name") or "", "sku": li.get("sku") or ""})
+                      "name": li.get("name") or "", "sku": li.get("sku") or "", "value": round(_unit(li) * q, 2)})
     items = []  # cantitățile inițiale (rămân și după anularea/rambursarea comenzii)
     for li in (node.get("lineItems") or {}).get("nodes") or []:
         q = int(li.get("quantity") or 0)
         if q > 0:
             items.append({"variant_id": _tail((li.get("variant") or {}).get("id")), "qty": q,
                           "title": li.get("title") or li.get("name") or "", "name": li.get("name") or "",
-                          "sku": li.get("sku") or ""})
+                          "sku": li.get("sku") or "", "value": round(_unit(li) * q, 2)})
     fuls = [{"created_at": f.get("createdAt"), "status": f.get("status"), "display": f.get("displayStatus"),
              "delivered_at": f.get("deliveredAt"),
              "awbs": [str(t["number"]).strip() for t in (f.get("trackingInfo") or []) if t and t.get("number")]}
@@ -153,6 +161,15 @@ async def sync(full_recent: bool = False) -> dict:
         cursor = s.get("cursor") or now.strftime("%Y-%m-%dT%H:%M:%SZ")
         since = (datetime.fromisoformat(cursor.replace("Z", "+00:00")) - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
         out["updated"] = await _fetch(f"updated_at:>'{since}'")
+        # valoarea fiecărui produs din comandă (pentru Profit produse): comenzile vechi se aduc din nou, o singură dată
+        if not s.get("line_values_done"):
+            since_all = f"{s['backfill_from']}-01T00:00:00+02:00"
+            await _set(line_values_running=True, line_values_count=0)
+            try:
+                out["line_values"] = await _fetch(f"created_at:>='{since_all}'", "line_values_count")
+                await _set(line_values_done=now_iso())
+            finally:
+                await _set(line_values_running=False)
         await _set(cursor=now.strftime("%Y-%m-%dT%H:%M:%SZ"), last_sync=now_iso(), last_error=None)
         # statusul de livrare nu modifică mereu data comenzii — reîmprospătăm periodic ultimele 40 de zile
         last_recent = s.get("last_recent")
