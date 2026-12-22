@@ -103,8 +103,19 @@ async def _track_one(awb: str):
         t = await gls.tracking(awb)
         codes = [e["code"] for e in t["events"]]
         outcome, reason = classify(codes)
+        # returul: când a pornit înapoi spre noi și când (și cui) l-a predat GLS la depozitul nostru
+        ret_start = ret_done = ret_signed = None
+        if outcome == "returned":
+            for e in t["events"]:
+                if ret_start is None and (e["code"] in RETURN_CODES or e["code"] == REFUSED_CODE):
+                    ret_start = e["at"]
+                if e["code"] in RETURN_CODES:
+                    ret_done = ret_signed = None      # „înapoi la expeditor” — livrarea returului vine după
+                elif e["code"] in DELIVERED_CODES and ret_start is not None and any(c in RETURN_CODES for c in codes):
+                    ret_done, ret_signed = e["at"], (e.get("info") or "").strip() or None
         await db.delivery_tracking.update_one({"awb": awb}, {"$set": {
             "awb": awb, "outcome": outcome, "reason": reason, "codes": codes,
+            "return_started_at": ret_start, "return_done_at": ret_done, "return_signed": ret_signed, "ret_v": 1,
             "last_code": t.get("status_code"), "last_desc": t.get("status_description"),
             "last_event_at": t.get("last_event_at"), "checked_at": now_iso(), "error": None,
         }}, upsert=True)
@@ -127,7 +138,7 @@ async def track_run() -> dict:
         db = get_db()
         now = datetime.now(timezone.utc)
         known = {t["awb"]: t async for t in db.delivery_tracking.find(
-            {}, {"_id": 0, "awb": 1, "outcome": 1, "checked_at": 1})}
+            {}, {"_id": 0, "awb": 1, "outcome": 1, "checked_at": 1, "return_done_at": 1, "ret_v": 1})}
         todo: list[tuple[datetime, str]] = []
         async for o in db.profit_orders.find({"fulfillments.status": "SUCCESS", "test": {"$ne": True}, "shop": {"$ne": "trendyol"}},
                                              {"_id": 0, "fulfillments": 1}):
@@ -141,9 +152,11 @@ async def track_run() -> dict:
                     t = known.get(awb)
                     if t is None:
                         todo.append((created, awb))
-                    elif t.get("outcome") not in FINAL_OUTCOMES and now - created < timedelta(days=TRACK_WINDOW_DAYS):
+                    elif (t.get("outcome") not in FINAL_OUTCOMES or (t.get("outcome") == "returned" and not t.get("return_done_at"))) \
+                            and now - created < timedelta(days=TRACK_WINDOW_DAYS):
+                        # un retur rămâne urmărit până când GLS îl predă înapoi la noi
                         ch = _dt(t.get("checked_at"))
-                        if not ch or now - ch > timedelta(hours=RECHECK_HOURS):
+                        if not ch or now - ch > timedelta(hours=RECHECK_HOURS) or (t.get("outcome") == "returned" and not t.get("ret_v")):
                             todo.append((created, awb))
         todo = sorted(set(todo), reverse=True)  # cele mai noi întâi
         await _set(tracking_running=True, tracking_total=len(todo), tracking_done=0, tracking_started=now_iso())
@@ -471,11 +484,13 @@ async def _bg():
 SUSPECT_WINDOW_DAYS = 120   # ne uităm la coletele expediate în ultimele 4 luni
 STUCK_SHIP_DAYS = 10        # expediat de cel puțin atâtea zile, fără rezultat final…
 STUCK_EVENT_DAYS = 7        # …și fără nicio scanare GLS de atâtea zile
-RETURN_WAIT_DAYS = 10       # GLS zice „returnat expeditorului”, dar în atâtea zile nu a fost scanat în depozit
+RETURN_WAIT_DAYS = 10       # returul a pornit spre noi, dar în atâtea zile GLS nu l-a livrat înapoi
+UNSCANNED_WAIT_DAYS = 3     # GLS zice că a predat returul la depozit, dar în atâtea zile nu a fost scanat
 PICKUP_WAIT_DAYS = 4        # AWB emis, dar GLS nu l-a scanat niciodată
 CREATED_CODES = {51, 52, 83, 84}
 SUSPECT_KINDS = {
-    "no_return": "Retur care nu a ajuns în depozit",
+    "no_return": "Retur nelivrat înapoi de GLS",
+    "return_unscanned": "Retur predat de GLS, nescanat în depozit",
     "stuck": "Blocat la GLS",
     "lost": "Declarat pierdut / avariat de GLS",
     "not_picked": "Predat, dar niciodată scanat de GLS",
@@ -539,9 +554,15 @@ async def suspects() -> dict:
                 if t.get("outcome") == "lost":
                     kind = "lost"
                 elif t.get("outcome") == "returned":
-                    # doar retururile de după ce depozitul a început să scaneze coletele refuzate
-                    if last and idle >= RETURN_WAIT_DAYS and first_scan_dt and last >= first_scan_dt \
-                            and o["order_id"] not in scanned_orders and awb not in scanned_awbs:
+                    is_scanned = o["order_id"] in scanned_orders or awb in scanned_awbs
+                    done = _dt(t.get("return_done_at"))
+                    if not t.get("ret_v") or is_scanned:
+                        pass      # încă nereverificat după regula nouă, sau a ajuns fizic în depozit
+                    elif done:
+                        # GLS spune că l-a predat la noi; doar retururile de după ce depozitul a început să scaneze
+                        if (now - done).days >= UNSCANNED_WAIT_DAYS and first_scan_dt and done >= first_scan_dt:
+                            kind = "return_unscanned"
+                    elif last and idle >= RETURN_WAIT_DAYS:
                         kind = "no_return"
                 elif t.get("outcome") in ("in_progress", "unknown", None):
                     if (not codes or set(codes) <= CREATED_CODES) and not t.get("error"):
@@ -561,6 +582,7 @@ async def suspects() -> dict:
                 rows.append({
                     "awb": awb, "kind": kind, "order_id": o["order_id"], "name": o.get("name"), "shop": o.get("shop") or shopify.MAIN,
                     "ship_at": f.get("created_at"), "age_days": age, "last_desc": t.get("last_desc") or "Fără nicio scanare",
+                    "return_done_at": t.get("return_done_at"), "return_signed": t.get("return_signed"),
                     "last_event_at": t.get("last_event_at"), "idle_days": idle,
                     "value": round(float(o.get("total_original") or o.get("total") or 0), 2), "cogs": cost_of(o),
                     "customer": sh.get("name") or "", "city": sh.get("city") or "", "county": sh.get("county") or "",
@@ -578,7 +600,7 @@ async def suspects() -> dict:
     return {"rows": rows, "summary": summary, "count": len(active), "value": round(sum(r["value"] for r in active), 2),
             "cogs": round(sum(r["cogs"] for r in active), 2), "closed": len(rows) - len(active),
             "scans_since": first_scan, "window_days": SUSPECT_WINDOW_DAYS,
-            "rules": {"stuck_ship": STUCK_SHIP_DAYS, "stuck_event": STUCK_EVENT_DAYS, "return_wait": RETURN_WAIT_DAYS,
+            "rules": {"stuck_ship": STUCK_SHIP_DAYS, "stuck_event": STUCK_EVENT_DAYS, "return_wait": RETURN_WAIT_DAYS, "unscanned_wait": UNSCANNED_WAIT_DAYS,
                       "pickup_wait": PICKUP_WAIT_DAYS}}
 
 

@@ -423,9 +423,10 @@ const orderUrl = (store, id) => (store && id ? `https://admin.shopify.com/store/
 const prodText = (p) => Object.entries(p || {}).map(([t, q]) => (q > 1 ? `${q} × ${t}` : t)).join(", ");
 
 // ---------------------------------------------------------------- colete suspecte (posibil pierdute de GLS)
-const KIND_TONE = { no_return: "bg-red-50 text-red-700 ring-red-200", stuck: "bg-amber-50 text-amber-800 ring-amber-200", lost: "bg-slate-800 text-white ring-slate-800", not_picked: "bg-violet-50 text-violet-700 ring-violet-200" };
+const KIND_TONE = { no_return: "bg-red-50 text-red-700 ring-red-200", return_unscanned: "bg-orange-50 text-orange-800 ring-orange-200", stuck: "bg-amber-50 text-amber-800 ring-amber-200", lost: "bg-slate-800 text-white ring-slate-800", not_picked: "bg-violet-50 text-violet-700 ring-violet-200" };
 const KIND_HELP = (r) => ({
-  no_return: `GLS spune că l-a returnat expeditorului, dar după ${r.return_wait}+ zile nu a fost scanat în depozit la „Colete refuzate”.`,
+  no_return: `Returul a pornit înapoi spre voi, dar de ${r.return_wait}+ zile GLS nu l-a mai livrat și nu are nicio scanare nouă. Aici e cel mai probabil un colet pierdut de GLS.`,
+  return_unscanned: `GLS spune că a predat returul la depozitul vostru (vezi data și cine a semnat), dar după ${r.unscanned_wait}+ zile nu a fost scanat la „Colete refuzate”. Ori a ajuns și nu a fost scanat, ori GLS l-a marcat livrat fără să-l predea.`,
   stuck: `Expediat de ${r.stuck_ship}+ zile, nici livrat, nici returnat, și fără nicio scanare GLS de ${r.stuck_event}+ zile.`,
   lost: "GLS l-a marcat casat, de negăsit sau complet avariat. Se cere despăgubire.",
   not_picked: `AWB emis de ${r.pickup_wait}+ zile, dar GLS nu are nicio scanare: fie nu a plecat din depozit, fie s-a pierdut la preluare.`,
@@ -434,7 +435,7 @@ const KIND_HELP = (r) => ({
 function suspectsCsv(rows, labels) {
   const head = ["AWB", "Situatie", "Comanda", "Data expedierii", "Ultimul status GLS", "Data ultimului status", "Zile fara miscare", "Client", "Localitate", "Judet", "Valoare comanda (lei)", "Cost produse (lei fara TVA)", "Produse", "Stare reclamatie", "Nota"];
   const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const lines = rows.map((r) => [r.awb, labels[r.kind], r.name, fmtDate(r.ship_at), r.last_desc, r.last_event_at ? fmtDate(r.last_event_at) : "", r.idle_days ?? "", r.customer, r.city, r.county,
+  const lines = rows.map((r) => [r.awb, labels[r.kind], r.name, fmtDate(r.ship_at), r.return_done_at ? `Retur livrat la expeditor${r.return_signed ? `, semnat: ${r.return_signed}` : ""}` : r.last_desc, fmtDate(r.return_done_at || r.last_event_at) || "", r.idle_days ?? "", r.customer, r.city, r.county,
     r.value.toFixed(2).replace(".", ","), r.cogs.toFixed(2).replace(".", ","), prodText(r.products), r.claim === "claimed" ? "Reclamat la GLS" : "Nereclamat", r.claim_note].map(esc).join(";"));
   const blob = new Blob(["\ufeff" + [head.map(esc).join(";"), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
@@ -477,7 +478,7 @@ function Suspects({ store }) {
         </div>
         {rows.length > 0 && <Button variant="outline" size="sm" onClick={() => suspectsCsv(rows, labels)}><Download className="h-4 w-4" /> Export pentru reclamație</Button>}
       </div>
-      <div className="grid grid-cols-2 gap-px bg-slate-100 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px bg-slate-100 lg:grid-cols-5">
         {Object.entries(d.summary).map(([k, v]) => (
           <button key={k} onClick={() => { setKind(kind === k ? "all" : k); setAll(false); }} title={help[k]}
             className={cx("bg-white px-5 py-3 text-left hover:bg-slate-50", kind === k && "bg-brand-50 hover:bg-brand-50")}>
@@ -511,8 +512,9 @@ function Suspects({ store }) {
                     {r.claim_note && <div className="mt-0.5 max-w-[200px] text-[11px] text-slate-500">{r.claim_note}</div>}
                   </td>
                   <td className="px-4 py-2.5 text-xs">
-                    <div className="max-w-[220px]">{r.last_desc}</div>
-                    <div className="text-slate-500">{r.last_event_at ? `${fmtDate(r.last_event_at)} · acum ${r.idle_days} zile` : "nicio scanare"}</div>
+                    {r.return_done_at
+                      ? <><div className="max-w-[220px] font-medium">Retur livrat la expeditor</div><div className="text-slate-500">{fmtDate(r.return_done_at)}{r.return_signed && ` · semnat: ${r.return_signed}`}</div></>
+                      : <><div className="max-w-[220px]">{r.last_desc}</div><div className="text-slate-500">{r.last_event_at ? `${fmtDate(r.last_event_at)} · acum ${r.idle_days} zile` : "nicio scanare"}</div></>}
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-xs tabular text-slate-600">{fmtDate(r.ship_at)}<div className="text-slate-400">acum {r.age_days} zile</div></td>
                   <td className="px-4 py-2.5 text-xs">{r.customer}<div className="text-slate-500">{[r.city, r.county].filter(Boolean).join(", ")}</div></td>
