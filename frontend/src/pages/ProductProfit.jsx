@@ -55,7 +55,7 @@ function Breakdown({ x, big }) {
         </div>
       ))}
       <div className="flex items-center gap-3 border-t border-slate-200 pt-2">
-        <div className={cx("w-44 shrink-0 font-bold", big && "text-base")}>= Profit din produs</div>
+        <div className={cx("w-44 shrink-0 font-bold", big && "text-base")}>= Profit</div>
         <div className="flex-1" />
         <div className={cx("w-28 shrink-0 text-right font-bold tabular", big && "text-base", x.profit < 0 ? "text-red-600" : "text-emerald-600")}>{lei(x.profit)}</div>
         <div className="w-14 shrink-0 text-right text-xs font-semibold tabular text-slate-500">{pct(x.margin)}</div>
@@ -90,48 +90,135 @@ function verdict(r) {
   return t;
 }
 
+const sgn = (v, dec = 2) => `${v > 0.004 ? "+" : v < -0.004 ? "−" : ""}${Math.abs(Number(v || 0)).toLocaleString("ro-RO", { minimumFractionDigits: dec, maximumFractionDigits: dec })} lei`;
+const tone = (v) => (v < -0.004 ? "text-red-600" : v > 0.004 ? "text-emerald-600" : "text-slate-500");
+
+// „Socoteala”: câte comenzi din fiecare fel × cât aduce sau costă una = profitul perioadei
+function Tally({ x, generalRate, total }) {
+  const g = x.groups;
+  const rows = [
+    { k: "delivered", label: "Comenzi livrate", note: "ai încasat banii; scazi costul produsului, curierul, coletarea și reclama" },
+    { k: "returned", label: "Comenzi refuzate", note: "nu ai încasat nimic; produsul s-a întors în stoc, dar ai plătit curierul, coletarea și reclama" },
+    { k: "cancelled", label: "Comenzi anulate înainte de expediere", note: "ai plătit doar reclama care a adus comanda" },
+    { k: "stale", label: "Expediate de mult, fără rezultat de la curier", note: "socotite ca neîncasate: curier, coletare și reclamă plătite" },
+    { k: "pending", label: "Comenzi încă nelivrate (estimare)", note: `din ${n0(g.pending.n)} se vor livra probabil ${n0(x.exp_delivered)}, la rata de livrare ${x.rate !== null && x.delivered + x.returned + x.lost >= 8 ? "a produsului" : `generală (${pct(generalRate)})`}` },
+  ].filter((r) => g[r.k].n > 0);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-slate-200 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <th className="py-2 pr-3">Ce s-a întâmplat cu comenzile</th><th className="px-3 py-2 text-right">Comenzi</th><th className="whitespace-nowrap px-3 py-2 text-right">În medie, una</th><th className="py-2 pl-3 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map((r) => (
+            <tr key={r.k}>
+              <td className="py-2.5 pr-3"><div className="font-medium text-slate-900">{r.label}</div><div className="text-xs text-slate-500">{r.note}</div></td>
+              <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular">{n0(g[r.k].n)}</td>
+              <td className={cx("whitespace-nowrap px-3 py-2.5 text-right tabular", tone(g[r.k].profit))}>{sgn(g[r.k].profit / g[r.k].n)}</td>
+              <td className={cx("whitespace-nowrap py-2.5 pl-3 text-right font-semibold tabular", tone(g[r.k].profit))}>{sgn(g[r.k].profit, 0)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="border-t-2 border-slate-300">
+            <td className="py-3 pr-3 text-base font-bold">{total ? "Profit din toate produsele" : "Profit din produs"}</td>
+            <td className="px-3 py-3 text-right font-semibold tabular">{n0(x.orders)}</td>
+            <td className={cx("whitespace-nowrap px-3 py-3 text-right font-semibold tabular", tone(x.profit))}>{sgn(x.profit_per_order)}</td>
+            <td className={cx("whitespace-nowrap py-3 pl-3 text-right text-base font-bold tabular", tone(x.profit))}>{sgn(x.profit, 0)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+function Ladder({ title, sub, lines, result, resultLabel }) {
+  return (
+    <div className="rounded-xl ring-1 ring-slate-200">
+      <div className="border-b border-slate-100 px-4 py-3"><div className="font-semibold">{title}</div>{sub && <div className="text-xs text-slate-500">{sub}</div>}</div>
+      <div className="px-4 py-2 text-sm">
+        {lines.filter(Boolean).map((l, i) => l.rule
+          ? <div key={i} className={cx("flex items-baseline justify-between gap-3 border-t border-slate-200 py-1.5 font-semibold", l.soft && "text-slate-700")}><span>{l.label}</span><span className="tabular">{l.value}</span></div>
+          : <div key={i} className="flex items-baseline justify-between gap-3 py-1"><span className={cx("text-slate-600", l.indent && "pl-3")}>{l.label}{l.hint && <span className="ml-1 text-xs text-slate-400">{l.hint}</span>}</span><span className={cx("tabular", l.minus ? "text-slate-800" : "text-slate-800")}>{l.value}</span></div>)}
+      </div>
+      <div className={cx("flex items-baseline justify-between gap-3 rounded-b-xl px-4 py-3 font-bold", result < -0.004 ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700")}><span>{resultLabel}</span><span className="tabular">{sgn(result)}</span></div>
+    </div>
+  );
+}
+
 function Detail({ r, onClose, generalRate }) {
-  const u = r.unit || {};
+  const d = r.groups.delivered, f = r.groups.returned;
+  const a = (v, n) => (n ? v / n : 0);
+  const m = (v) => `−${lei(v, 2)}`;
+  const gross = d.gross_product + d.gross_shipping + d.gross_extras;
   const Row = ({ l, v, hint }) => (
     <div className="flex items-baseline justify-between gap-3 py-1.5"><div className="text-slate-600">{l}{hint && <span className="ml-1 text-xs text-slate-400">{hint}</span>}</div><div className="font-semibold tabular">{v}</div></div>
   );
   return (
     <Modal open onClose={onClose} title={r.title} wide>
-      <div className="space-y-5 text-sm">
+      <div className="space-y-6 text-sm">
         <div className={cx("rounded-xl p-4 text-sm font-medium", r.profit < 0 ? "bg-red-50 text-red-900" : "bg-emerald-50 text-emerald-900")}>{verdict(r)}</div>
-        <div className="grid grid-cols-3 gap-2 text-center sm:grid-cols-6">
-          {[["Plasate", r.orders], ["Anulate", r.cancelled], ["Livrate", r.delivered], ["Refuzate", r.returned + r.lost], ["În curs", r.pending], ["Fără rezultat", r.stale]].map(([l, v]) => (
-            <div key={l} className="rounded-lg bg-slate-50 px-2 py-2"><div className="text-lg font-bold tabular">{n0(v)}</div><div className="text-[11px] text-slate-500">{l}</div></div>
-          ))}
-        </div>
+
         <div>
-          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Unde se duc banii</div>
-          <Breakdown x={r} big />
-          {r.pending > 0 && <div className="mt-2 text-xs text-slate-500">Include {lei(r.est_profit)} estimat din {r.pending} comenzi încă nelivrate, la rata de livrare {r.rate !== null && r.delivered + r.returned + r.lost >= 8 ? "a produsului" : `generală (${pct(generalRate)})`}.</div>}
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">1 · Socoteala perioadei</div>
+          <Tally x={r} generalRate={generalRate} />
           {r.missing_cost_units > 0 && <div className="mt-2 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{r.missing_cost_units} bucăți nu au cost de achiziție în Stocuri, deci profitul de aici e mai mare decât în realitate. Completează costul produsului.</div>}
         </div>
-        <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
+
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">2 · De unde vin cifrele „în medie, una”</div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {d.n > 0 ? (
+              <Ladder title="O comandă livrată" sub={`media celor ${n0(d.n)} comenzi livrate`} result={a(d.profit, d.n)} resultLabel="Rămâne la o comandă livrată"
+                lines={[
+                  { label: "Clientul plătește pentru produs", value: lei(a(d.gross_product, d.n), 2) },
+                  Math.abs(d.gross_shipping) > 0.5 && { label: d.gross_shipping >= 0 ? "+ taxa de livrare plătită de client" : "− reduceri", value: lei(a(d.gross_shipping, d.n), 2) },
+                  d.gross_extras > 0.5 && { label: "+ alte taxe", hint: "livrare prioritară, garanție", value: lei(a(d.gross_extras, d.n), 2) },
+                  { rule: true, soft: true, label: "Încasezi (cu TVA)", value: lei(a(gross, d.n), 2) },
+                  d.vat > 0.5 && { label: "− TVA, merge la stat", value: m(a(d.vat, d.n)) },
+                  { rule: true, label: "Venit fără TVA", value: lei(a(d.revenue, d.n), 2) },
+                  { label: "− costul produsului", hint: "fără TVA", value: m(a(d.cogs, d.n)) },
+                  { label: "− curierul plătit de tine", value: m(a(d.ship, d.n)) },
+                  d.packing > 0.5 && { label: "− coletarea", value: m(a(d.packing, d.n)) },
+                  { label: "− reclama care a adus comanda", value: m(a(d.ads, d.n)) },
+                  d.commission > 0.5 && { label: "− comisionul marketplace", value: m(a(d.commission, d.n)) },
+                ]} />
+            ) : <div className="rounded-xl p-4 text-slate-500 ring-1 ring-slate-200">Nicio comandă livrată în perioadă.</div>}
+            {f.n > 0 ? (
+              <Ladder title="O comandă refuzată" sub={`media celor ${n0(f.n)} comenzi refuzate`} result={a(f.profit, f.n)} resultLabel="Pierzi la o comandă refuzată"
+                lines={[
+                  { label: "Încasezi", value: lei(0, 2) },
+                  { label: "Costul produsului", hint: "se întoarce în stoc", value: f.cogs > 0.5 ? m(a(f.cogs, f.n)) : lei(0, 2) },
+                  { rule: true, label: "Rămâi cu cheltuielile:", value: "" },
+                  { label: "− curierul dus", value: m(a(f.ship, f.n)) },
+                  { label: "− curierul retur", hint: f.ret < 0.5 ? "nesetat în Analiza livrări → Costuri" : "", value: m(a(f.ret, f.n)) },
+                  f.packing > 0.5 && { label: "− coletarea", value: m(a(f.packing, f.n)) },
+                  { label: "− reclama care a adus comanda", value: m(a(f.ads, f.n)) },
+                ]} />
+            ) : <div className="rounded-xl p-4 text-slate-500 ring-1 ring-slate-200">Nicio comandă refuzată în perioadă.</div>}
+          </div>
+          <div className="mt-2 text-xs text-slate-500">Reclama: {lei(r.ads_per_order, 2)} pe fiecare comandă plasată — media lunii pe site, nu costul real al reclamei acestui produs. Dacă produsul e într-o comandă cu alte produse, primește din curier, coletare și reclamă doar partea lui.</div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
           <div>
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Pe o comandă</div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">3 · Ca să fie pe zero</div>
             <div className="divide-y divide-slate-100">
-              <Row l="Rămâne dintr-o livrare" hint="venit − cost produs − comision" v={u.margin !== null && u.margin !== undefined ? lei(u.margin, 2) : "—"} />
-              <Row l="Curier + coletare la o expediere" v={lei(u.fixed, 2)} />
-              <Row l="Curier retur la un refuz" v={lei(u.ret, 2)} />
-              <Row l="Reclamă pe o comandă plasată" v={lei(r.ads_per_order, 2)} />
-              <Row l="Reclamă pe o comandă livrată" v={r.ads_per_delivered !== null ? lei(r.ads_per_delivered, 2) : "—"} />
+              <Row l="Reclama maximă pe comandă plasată" hint={`acum ${lei(r.ads_per_order, 2)}`} v={r.be_ads === null ? "—" : r.be_ads <= 0 ? "pierde și cu reclamă 0" : lei(r.be_ads, 2)} />
+              <Row l="Rata de livrare minimă" hint={`acum ${pct(r.rate)}`} v={r.be_rate === null ? "—" : r.be_rate > 100 ? "imposibil (peste 100%)" : pct(r.be_rate)} />
             </div>
           </div>
           <div>
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Praguri</div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Totaluri</div>
             <div className="divide-y divide-slate-100">
-              <Row l="Profit pe comandă plasată" v={<span className={r.profit_per_order < 0 ? "text-red-600" : "text-emerald-600"}>{lei(r.profit_per_order, 2)}</span>} />
-              <Row l="Reclama maximă pe comandă" hint="ca să fie pe zero" v={r.be_ads !== null ? lei(r.be_ads, 2) : "—"} />
-              <Row l="Rata de livrare" v={pct(r.rate)} />
-              <Row l="Rata de livrare minimă" hint="ca să fie pe zero" v={r.be_rate === null ? "—" : r.be_rate > 100 ? "imposibil (peste 100%)" : pct(r.be_rate)} />
+              <Row l="Venit fără TVA" v={lei(r.revenue)} />
               <Row l="Bucăți livrate" v={n0(r.units_delivered)} />
             </div>
           </div>
         </div>
+
         {r.variants.length > 1 && (
           <div>
             <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Pe variante</div>
@@ -250,13 +337,16 @@ export default function ProductProfit() {
           <Kpi icon={TrendingDown} label="Produse pe pierdere" value={n0(d.losers.count)} tone={d.losers.count ? "red" : undefined} sub={d.losers.count ? `pierd împreună ${lei(Math.abs(d.losers.loss))} · ${n0(d.winners.count)} produse pe plus` : "niciun produs pe minus"} />
         </div>
 
-        <Card className="mt-5 p-5">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <div className="font-semibold">Unde se duc banii — toate produsele</div>
-            {T.pending > 0 && <div className="text-xs text-slate-500">include {lei(T.est_profit)} estimat din {n0(T.pending)} comenzi încă nelivrate</div>}
-          </div>
-          <Breakdown x={T} />
-        </Card>
+        <div className="mt-5 grid grid-cols-1 gap-5 2xl:grid-cols-2">
+          <Card className="p-5">
+            <div className="mb-2 font-semibold">Socoteala perioadei — toate produsele</div>
+            <Tally x={T} generalRate={d.general_rate} total />
+          </Card>
+          <Card className="p-5">
+            <div className="mb-3 font-semibold">Unde se duc banii din venit</div>
+            <Breakdown x={T} />
+          </Card>
+        </div>
 
         <Card className="mt-5 overflow-hidden">
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-3">

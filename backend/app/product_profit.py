@@ -86,8 +86,16 @@ def _outcome(o: dict, trk: dict, now: datetime, stale_days: int) -> str:
     return "stale" if ship_at and now - ship_at > timedelta(days=stale_days) else "pending"
 
 
+GROUPS = ("delivered", "returned", "cancelled", "stale", "pending")
+GKEYS = ("gross_product", "gross_shipping", "gross_extras", "vat", "revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit")
+
+
+def _groups() -> dict:
+    return {g: {"n": 0, **{k: 0.0 for k in GKEYS}} for g in GROUPS}
+
+
 def _blank() -> dict:
-    return {"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0,
+    return {"groups": _groups(),"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0,
             "units": 0, "units_delivered": 0, "missing_cost_units": 0,
             # sume exacte pe comandă (pentru praguri): marja la o livrare, costul fix la o expediere, returul
             "_m": 0.0, "_fix": 0.0, "_ret": 0.0, "_w_del": 0, "_w_ship": 0, "_w_ret": 0, "_w": 0,
@@ -168,7 +176,14 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             float(inp["shipping_cost"] if inp.get("shipping_cost") is not None else s.get("shipping_cost") or 0)
         parcels = sum(1 for f in o.get("fulfillments") or [] if f.get("status") == "SUCCESS")
         total = float(o.get("total") or 0) if out == "delivered" else float(o.get("total_original") or o.get("total") or 0)
+        # din ce e făcut totalul plătit de client (cu TVA): produse + alte linii (livrare prioritară, garanție) + taxa de livrare
+        has_values = sum(float(l.get("value") or 0) for l in prod) > 0
+        lines_val = sum(float(l.get("value") or 0) for l in lines)
+        prod_val = sum(float(l.get("value") or 0) for l in prod)
+        extras_val = max(0.0, lines_val - prod_val) if has_values else 0.0
+        fee_val = (total - lines_val) if has_values else 0.0        # taxa de livrare (minus eventuale reduceri)
         recs.append({
+            "has_values": has_values, "extras_val": extras_val, "fee_val": fee_val, "total": total, "vat_rate": ov if payer else 0.0,
             "o": o, "out": out, "shop": shop_key, "prod": prod, "ws": ws, "tot_w": tot_w, "parcels": parcels,
             "revenue": total / (1 + ov) if payer else total,
             "cogs_f": 1.0 if payer else 1 + ov,
@@ -205,6 +220,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         o, out = r["o"], r["out"]
         T_orders[out] += 1
         T["_w"] += 1
+        T["groups"]["returned" if out == "lost" else out]["n"] += 1
         T["_w_ship"] += 1 if (r["parcels"] > 0 or out == "pending") else 0
         T["_w_del"] += 1 if out == "delivered" else 0
         T["_w_ret"] += 1 if out == "returned" else 0
@@ -241,6 +257,14 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             }
             vals["profit"] = vals["revenue"] - vals["cogs"] - vals["commission"] - vals["ship"] - vals["packing"] - vals["ret"] - vals["ads"]
             vals["est_profit"] = vals["profit"] if out == "pending" else 0.0
+            gk = "returned" if out == "lost" else out
+            g_add = {k_: vals[k_] for k_ in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit")}
+            if out == "delivered":
+                own = float(l.get("value") or 0) if r["has_values"] else r["total"] * share
+                g_add["gross_product"] = own
+                g_add["gross_extras"] = r["extras_val"] * share
+                g_add["gross_shipping"] = r["fee_val"] * share
+                g_add["vat"] = r["total"] * share - rev
             va = acc["variants"].setdefault(l.get("variant_id") or "", {
                 "variant_id": l.get("variant_id") or "", "title": v.get("variant_title") or "", "sku": v.get("sku") or l.get("sku") or "",
                 "units": 0, "units_delivered": 0, "revenue": 0.0, "profit": 0.0, "unit_cost": unit_cost})
@@ -253,6 +277,8 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 for key in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit", "est_profit"):
                     tgt[key] += vals[key]
                 tgt["units"] += qty
+                for k_, v_ in g_add.items():
+                    tgt["groups"][gk][k_] += v_
                 if shipped:
                     tgt["_fix"] += fix
                 if out == "delivered":
@@ -270,6 +296,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 acc[out] += 1
                 # numărători pentru „pe o comandă”: o comandă care conține produsul contează o dată
                 acc["_w"] += 1
+                acc["groups"][gk]["n"] += 1
                 acc["_w_ship"] += 1 if shipped else 0
                 acc["_w_del"] += 1 if out == "delivered" else 0
                 acc["_w_ret"] += 1 if out == "returned" else 0
@@ -299,6 +326,10 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         x["be_rate"] = None
         if m is not None and m + retc > 0:
             x["be_rate"] = round(min(999.0, (fixc + retc + ads_ship) / (m + retc) * 100), 1)
+        for g in x["groups"].values():
+            for key in GKEYS:
+                g[key] = round(g[key], 2)
+        x["exp_delivered"] = round(x["groups"]["pending"]["n"] * (x["rate"] if x["rate"] is not None and final >= MIN_FINAL else g_rate * 100) / 100, 1)
         for key in list(x):
             if key.startswith("_"):
                 del x[key]
