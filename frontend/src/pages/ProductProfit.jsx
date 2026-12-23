@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { Search, AlertTriangle, TrendingUp, TrendingDown, Package, Download, Megaphone, Truck, Wallet, PackageCheck } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, AlertTriangle, TrendingUp, TrendingDown, Package, Download, Megaphone, Truck, Wallet, PackageCheck, Upload, Trash2, CheckCircle2 } from "lucide-react";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Card, Input, Modal, PageLoader, Select, Spinner, cx, useToast } from "../components/ui";
+import { Button, Card, Input, Modal, PageLoader, Select, Spinner, cx, useToast } from "../components/ui";
 
 const LUNI = ["Ianuarie", "Februarie", "Martie", "Aprilie", "Mai", "Iunie", "Iulie", "August", "Septembrie", "Octombrie", "Noiembrie", "Decembrie"];
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -169,7 +169,7 @@ function Detail({ r, onClose, generalRate }) {
   const costs = [
     { label: "Costul produselor livrate", v: r.cogs },
     { label: "Curier și coletare", hint: "la toate coletele trimise, și cele refuzate", v: courier },
-    { label: "Reclame", hint: "la toate comenzile plasate", v: r.ads },
+    { label: "Reclame", hint: r.ads_direct > 0 ? `${lei(r.ads_direct)} cheltuială reală pe produs (din import)${r.ads - r.ads_direct > 0.5 ? ` + ${lei(r.ads - r.ads_direct)} partea lui din reclamele generale` : ""}` : "media pe site, la toate comenzile plasate — nu costul real al produsului", v: r.ads },
     { label: "Comision marketplace", v: r.commission },
   ].filter((c) => c.v > 0.5);
   const top = costs.reduce((x, c) => (c.v > (x?.v || 0) ? c : x), null);
@@ -266,9 +266,105 @@ function Detail({ r, onClose, generalRate }) {
                 </tbody>
               </table>
             )}
-            <div className="text-xs text-slate-500">Reclama e media lunii pe site ({lei(r.ads_per_order, 2)} pe comandă plasată), nu costul real al reclamei acestui produs.</div>
+            <div className="text-xs text-slate-500">{r.ads_direct > 0 ? `Reclama: ${lei(r.ads_direct)} cheltuială reală din import, împărțită egal pe comenzile produsului, plus partea lui din reclamele generale. În total ${lei(r.ads_per_order, 2)} pe comandă plasată.` : `Reclama e media lunii pe site (${lei(r.ads_per_order, 2)} pe comandă plasată), nu costul real al reclamei acestui produs.`}</div>
           </div>
         </details>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- import cheltuieli de reclame pe produs
+function AdsImport({ onClose, onChanged }) {
+  const toast = useToast();
+  const fileRef = useRef(null);
+  const [o, setO] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const load = () => api("/profit-produse/reclame").then(setO).catch((e) => toast.error(e.message));
+  useEffect(() => { load(); }, []); // eslint-disable-line
+  const upload = async (file) => {
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      setRes(await api("/profit-produse/reclame/import", { method: "POST", form }));
+      await load(); onChanged();
+    } catch (e) { toast.error(e.message); }
+    setBusy(false);
+    if (fileRef.current) fileRef.current.value = "";
+  };
+  const model = async () => {
+    try {
+      const r = await fetch("/api/profit-produse/reclame/model", { credentials: "include" });
+      if (!r.ok) throw new Error("Nu am putut descărca modelul");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = "model-cheltuieli-reclame-pe-produs.xlsx";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) { toast.error(e.message); }
+  };
+  const del = async (g) => {
+    if (!window.confirm(`Ștergi cheltuielile importate pentru ${monthName(g.month)} · ${g.site} · ${g.platform_label}? Luna revine la suma trecută de mână în Profit.`)) return;
+    try { await api(`/profit-produse/reclame?month=${g.month}&shop=${g.shop}&platform=${g.platform}`, { method: "DELETE" }); await load(); onChanged(); } catch (e) { toast.error(e.message); }
+  };
+  return (
+    <Modal open onClose={onClose} title="Reclame pe produse — import din fișier" wide>
+      <div className="space-y-5 text-sm">
+        <p className="text-slate-600">Încarcă fișierul cu cheltuiala de reclame pe fiecare produs (Excel sau CSV). Pentru lunile importate, fiecare produs primește costul lui real de reclamă, nu media pe site. Reclamele fără produs se împart în continuare pe toate comenzile.</p>
+        <div className="flex flex-wrap gap-2">
+          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => e.target.files[0] && upload(e.target.files[0])} />
+          <Button onClick={() => fileRef.current?.click()} loading={busy}><Upload className="h-4 w-4" /> Încarcă fișier</Button>
+          <Button variant="outline" onClick={model}><Download className="h-4 w-4" /> Descarcă modelul de fișier</Button>
+        </div>
+
+        {res && (
+          <div className="rounded-xl bg-emerald-50 p-4 text-emerald-900">
+            <div className="flex items-center gap-2 font-semibold"><CheckCircle2 className="h-4 w-4" /> Import terminat: {n0(res.rows)} rânduri, {lei(res.total, 2)} · {res.from} – {res.to}</div>
+            <div className="mt-1">Pe produse: <b>{lei(res.on_products, 2)}</b> · reclame generale: <b>{lei(res.general, 2)}</b>{res.unmatched > 0 && <> · produs nerecunoscut: <b>{lei(res.unmatched, 2)}</b></>}{res.replaced > 0 && <> · au fost înlocuite {n0(res.replaced)} rânduri mai vechi</>}</div>
+            {res.error_count > 0 && <div className="mt-2 text-red-700"><b>{res.error_count} rânduri sărite:</b><ul className="mt-1 list-disc pl-5">{res.errors.slice(0, 8).map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+          </div>
+        )}
+
+        {!o ? <Spinner className="h-5 w-5" /> : o.groups.length === 0 ? (
+          <div className="rounded-xl bg-slate-50 p-4 text-slate-600">Nu ai importat încă nimic. Descarcă modelul, dă-l platformei care face exportul și încarcă aici fișierul primit.</div>
+        ) : (
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Ce este importat</div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b border-slate-200 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400"><th className="py-2 pr-3">Lună · site · platformă</th><th className="px-3 py-2 text-right">Importat</th><th className="px-3 py-2 text-right">Pe produse</th><th className="px-3 py-2 text-right">Generale</th><th className="px-3 py-2 text-right">Trecut în Profit</th><th></th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {o.groups.map((g) => {
+                    const diff = g.manual ? Math.abs(g.total - g.manual) / g.manual : 0;
+                    return (
+                      <tr key={g.month + g.shop + g.platform}>
+                        <td className="py-2 pr-3"><div className="font-medium">{monthName(g.month)} · {g.platform_label}</div><div className="text-xs text-slate-500">{g.site} · {g.gran === "month" ? "total pe lună" : `${g.first.slice(8)}–${g.last.slice(8)} ale lunii`} · {n0(g.rows)} rânduri</div></td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular">{lei(g.total)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular">{lei(g.on_products)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular">{lei(g.general + g.unmatched)}{g.unmatched > 0 && <div className="text-[11px] text-amber-700">{lei(g.unmatched)} nerecunoscut</div>}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular">{g.manual === null ? "—" : lei(g.manual)}{g.manual > 0 && diff > 0.05 && <div className="text-[11px] text-amber-700">diferă cu {pct(diff * 100)}</div>}</td>
+                        <td className="py-2 pl-2 text-right"><button onClick={() => del(g)} title="Șterge acest import" className="rounded p-1.5 text-slate-300 hover:bg-red-50 hover:text-red-600"><Trash2 className="h-4 w-4" /></button></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-2 text-xs text-slate-500">„Trecut în Profit” este suma introdusă de mână în modulul Profit pentru aceeași lună și platformă. În Profit produse, pentru lunile importate se folosește importul; modulul Profit rămâne neschimbat. Dacă cele două diferă mult, exportul e incomplet sau suma din Profit e greșită.</div>
+          </div>
+        )}
+
+        {o?.unmatched?.length > 0 && (
+          <div className="rounded-xl bg-amber-50 p-4 text-amber-900">
+            <div className="font-semibold">Produse nerecunoscute ({o.unmatched.length})</div>
+            <div className="mt-1 text-xs">Cheltuiala lor e tratată ca reclamă generală până când identificatorul se potrivește cu un produs din Stocuri (ID Shopify, SKU, link sau nume exact).</div>
+            <ul className="mt-2 max-h-40 space-y-0.5 overflow-y-auto text-xs">
+              {o.unmatched.map((u) => <li key={u.label} className="flex justify-between gap-3"><span className="truncate font-mono">{u.label}</span><span className="shrink-0 tabular">{lei(u.amount, 2)}</span></li>)}
+            </ul>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -303,18 +399,20 @@ export default function ProductProfit() {
   const [sort, setSort] = useState({ k: "profit", dir: 1 });
   const [open, setOpen] = useState(null);
   const [all, setAll] = useState(false);
+  const [adsOpen, setAdsOpen] = useState(false);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (!isAdmin) return;
     setLoading(true);
     api(`/profit-produse?frm=${range.from}&to=${range.to}${shop ? `&shop=${shop}` : ""}`).then(setD).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
-  }, [range.from, range.to, shop, isAdmin]); // eslint-disable-line
+  }, [range.from, range.to, shop, isAdmin, tick]); // eslint-disable-line
 
   const rows = useMemo(() => {
     if (!d) return [];
     const s = q.trim().toLowerCase();
     const m = Number(min) || 0;
-    let r = d.products.filter((x) => x.orders >= m && (view === "all" || (view === "loss" ? x.profit < 0 : x.profit > 0)));
+    let r = d.products.filter((x) => (x.orders >= m || (x.orders === 0 && x.ads_direct > 0)) && (view === "all" || (view === "loss" ? x.profit < 0 : x.profit > 0)));
     if (s) r = r.filter((x) => `${x.title} ${x.variants.map((v) => v.sku).join(" ")}`.toLowerCase().includes(s));
     const g = (x) => (x[sort.k] === null || x[sort.k] === undefined ? -Infinity : x[sort.k]);
     return [...r].sort((a, b) => (g(a) - g(b)) * sort.dir);
@@ -335,8 +433,13 @@ export default function ProductProfit() {
   return (
     <div>
       <div className="mb-6">
-        <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">Modul · Profit produse · doar admin</div>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">Profit pe produse</h1>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">Modul · Profit produse · doar admin</div>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">Profit pe produse</h1>
+          </div>
+          <Button variant="outline" onClick={() => setAdsOpen(true)}><Megaphone className="h-4 w-4" /> Reclame pe produse · import</Button>
+        </div>
         <div className="mt-1 max-w-4xl text-sm text-slate-500">
           Cât rămâne din fiecare produs după costul lui, reclame, curier, refuzuri și coletare. Se iau comenzile plasate în perioadă; sumele sunt fără TVA.
           Nu include costurile fixe ale firmei și impozitul — acelea sunt în modulul Profit.
@@ -344,6 +447,9 @@ export default function ProductProfit() {
       </div>
 
       {d.line_values.running && <div className="mb-4 flex items-center gap-2 rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900"><Spinner className="h-4 w-4" /> Se aduc din Shopify valorile pe produs ale comenzilor vechi ({n0(d.line_values.count)} până acum). Până termină, în comenzile cu mai multe produse banii se împart după numărul de bucăți, nu după preț.</div>}
+      {d.ads_import.used
+        ? <div className="mb-4 flex items-start gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><div>În perioada aleasă se folosește cheltuiala reală de reclame din import: <b>{lei(d.ads_import.direct)}</b> pe produse și <b>{lei(d.ads_import.general)}</b> reclame generale, împărțite pe comenzi. Lunile sau platformele neimportate rămân pe media din Profit.</div></div>
+        : <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-slate-100 px-4 py-3 text-sm text-slate-700"><Megaphone className="h-4 w-4 shrink-0" /><span>Costul reclamei este acum media pe site, aceeași pentru orice produs.</span><button onClick={() => setAdsOpen(true)} className="font-semibold text-brand hover:underline">Importă cheltuiala reală pe produs</button></div>}
       {d.no_ads.length > 0 && <div className="mb-4 flex items-start gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div>Pentru <b>{d.no_ads.map(monthName).join(", ")}</b> nu sunt introduse reclamele în modulul Profit, așa că produsele din acea lună apar fără cost de reclamă și par mai profitabile decât sunt. Introdu sumele în Profit → luna respectivă.</div></div>}
 
       <Card className="mb-5 flex flex-wrap items-center gap-2 p-3">
@@ -421,7 +527,7 @@ export default function ProductProfit() {
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{pct(r.rate)}{r.pending > 0 && <div className="text-[11px] text-slate-400">{n0(r.pending)} în curs</div>}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{lei(r.revenue)}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.cogs)}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.ads)}<div className="text-[11px] text-slate-400">{lei(r.ads_per_order)} / com.</div></td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.ads)}<div className="text-[11px] text-slate-400">{r.orders > 0 ? `${lei(r.ads_per_order)} / com.` : "fără comenzi"}{r.ads_direct > 0 && <span className="ml-1 rounded bg-emerald-100 px-1 font-semibold text-emerald-700">real</span>}</div></td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.ship + r.ret + r.packing)}</td>
                       <td className={cx("whitespace-nowrap px-3 py-2.5 text-right font-bold tabular", r.profit < 0 ? "text-red-600" : "text-emerald-600")}>{lei(r.profit)}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{pct(r.margin)}</td>
@@ -441,19 +547,21 @@ export default function ProductProfit() {
         <Card className="mt-5 p-5 text-sm text-slate-600">
           <div className="mb-2 flex items-center gap-2 font-semibold text-slate-900"><Truck className="h-4 w-4" /> Cum se calculează</div>
           <ul className="list-disc space-y-1 pl-5">
-            <li><b>Reclame:</b> fiecare comandă plasată (și cele anulate sau refuzate) primește costul mediu pe comandă din luna ei, pe site-ul ei: reclamele introduse în Profit împărțite la comenzile plasate. Hub-ul nu știe cât ai cheltuit pe reclama fiecărui produs în parte.</li>
+            <li><b>Reclame, cu import:</b> cheltuiala din fișier merge direct la produsul ei. Reclamele fără produs (brand, colecții) se împart pe toate comenzile lunii de pe acel site.</li>
+            <li><b>Reclame, fără import:</b> fiecare comandă plasată (și cele anulate sau refuzate) primește costul mediu pe comandă din luna ei: reclamele introduse în Profit împărțite la comenzile plasate pe site.</li>
             <li><b>Venit și cost produs:</b> doar pentru comenzile livrate. La refuz produsul se întoarce în stoc, dar rămân curierul dus, curierul retur, coletarea și reclama.</li>
             <li><b>Comenzi cu mai multe produse:</b> venitul, curierul, coletarea și reclama se împart pe produse după valoarea lor în comandă.</li>
             <li><b>Comenzi încă nelivrate:</b> se estimează cu rata de livrare a produsului (sau rata generală, {pct(d.general_rate)}, dacă produsul are sub 8 comenzi finalizate).</li>
           </ul>
           {d.ads_months.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2 text-xs">
-              {d.ads_months.map((m) => <span key={m.period + m.shop} className="rounded-full bg-slate-100 px-2.5 py-1">{monthName(m.period)} · {m.shop}: <b>{lei(m.cpa, 2)}</b> reclamă / comandă ({lei(m.ads)} la {n0(m.orders)} comenzi)</span>)}
+              {d.ads_months.map((m) => <span key={m.period + m.shop} className="rounded-full bg-slate-100 px-2.5 py-1">{monthName(m.period)} · {m.shop}: <b>{lei(m.cpa, 2)}</b> {m.imported?.length ? "reclame generale" : "reclamă"} / comandă ({lei(m.ads)} la {n0(m.orders)} comenzi{m.imported?.length ? " · restul e pe produse, din import" : ""})</span>)}
             </div>
           )}
         </Card>
       </div>
       {open && <Detail r={open} generalRate={d.general_rate} onClose={() => setOpen(null)} />}
+      {adsOpen && <AdsImport onClose={() => setAdsOpen(false)} onChanged={() => setTick((t) => t + 1)} />}
     </div>
   );
 }

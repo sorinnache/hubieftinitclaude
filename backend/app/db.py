@@ -42,6 +42,7 @@ async def ensure_indexes():
     await db.shipments.create_index("id", unique=True)
     await db.shipments.create_index([("ref_type", 1), ("ref_id", 1)])
     await db.users.create_index("email", unique=True)
+    await db.ad_spend.create_index([("month", 1), ("shop", 1), ("platform", 1)])
     await db.picking_scans.create_index("created_at")
     await db.picking_scans.create_index([("key", 1), ("awb", 1)])
     await db.supplier_invoices.create_index("key", unique=True)

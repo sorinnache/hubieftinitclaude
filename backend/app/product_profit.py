@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import deliveries, profit, shopify
+from . import ad_spend, deliveries, profit, shopify
 from . import stock as _stock
 from .auth import require_admin
 from .db import get_db
@@ -30,7 +30,7 @@ from .db import get_db
 router = APIRouter(prefix="/profit-produse", tags=["Profit produse"])
 TZ = ZoneInfo("Europe/Bucharest")
 MIN_FINAL = 8          # sub atâtea comenzi finalizate, rata produsului nu e de încredere → folosim rata generală
-MONEY = ("revenue", "cogs", "ship", "ret", "packing", "ads", "commission", "profit", "est_profit")
+MONEY = ("revenue", "cogs", "ship", "ret", "packing", "ads", "ads_direct", "commission", "profit", "est_profit")
 
 
 def _bounds(frm: str, to: str) -> tuple[str, str]:
@@ -121,7 +121,9 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
 
     variants = {v["variant_id"]: v for v in await db.stock_variants.find(
         {}, {"_id": 0, "variant_id": 1, "product_id": 1, "product_title": 1, "variant_title": 1, "sku": 1, "image": 1,
-             "cost": 1, "cost_history": 1, "untracked": 1, "shop": 1}).to_list(60000)}
+             "cost": 1, "cost_history": 1, "untracked": 1, "shop": 1, "handle": 1}).to_list(60000)}
+    # cheltuiala reală de reclame pe produs, din fișierele importate (dacă există pentru perioada asta)
+    spend = await ad_spend.load(frm, to, shop, ad_spend.resolver(variants))
 
     sf = shopify.shop_filter(shop) if shop else {}
     orders = await db.profit_orders.find(
@@ -143,8 +145,15 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             ma, mb = profit._month_bounds(period)
             n = await db.profit_orders.count_documents({"created_at": {"$gte": ma, "$lt": mb}, "test": {"$ne": True},
                                                         **shopify.shop_filter(shop_key)})
-            ads = sum(profit._ads_for(m["inp"], shop_key).values())
-            m["cpa"][shop_key] = {"ads": ads, "orders": n, "cpa": ads / n if n else 0.0}
+            manual = profit._ads_for(m["inp"], shop_key)
+            # platformele importate din fișier înlocuiesc suma trecută de mână în Profit; din import rămân de împărțit
+            # pe comenzi doar reclamele fără produs (brand, colecții, rest Performance Max)
+            ads_manual = sum(v for pl, v in manual.items() if (shop_key, period, pl) not in spend["covered"])
+            ads_general = spend["general"].get((shop_key, period), 0.0)
+            ads = ads_manual + ads_general
+            m["cpa"][shop_key] = {"ads": ads, "orders": n, "cpa": ads / n if n else 0.0, "manual": ads_manual,
+                                  "general": ads_general, "imported": sorted(pl for pl in ("facebook", "google", "tiktok", "other")
+                                                                             if (shop_key, period, pl) in spend["covered"])}
         return m
 
     # ---- pasul 1: fiecare comandă → părți pe produse
@@ -212,6 +221,12 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         d, n = fin[p]
         return d / n if n >= MIN_FINAL else g_rate
 
+    # reclama reală a unui produs se împarte egal pe comenzile care îl conțin (ca să avem un cost pe comandă)
+    n_orders = defaultdict(int)
+    for r in recs:
+        for p in {pid_of(l) for l in r["prod"]}:
+            n_orders[p] += 1
+
     # ---- pasul 2: adunare pe produse
     P: dict[str, dict] = {}
     T = _blank()
@@ -248,7 +263,8 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             m_del = rev - line_cogs - r["commission"] * share          # ce rămâne dintr-o livrare, înainte de transport și reclame
             fix = (r["ship1"] + r["pack1"]) * n_par * share            # se plătește la orice expediere
             ret = r["ret1"] * n_par * share                            # se plătește doar la refuz
-            ads = r["ads"] * share
+            ads_direct = spend["direct"].get(p, 0.0) / n_orders[p] * k if p not in seen and p in spend["direct"] else 0.0
+            ads = r["ads"] * share + ads_direct
             p_ret = 1.0 if out in ("returned",) else (1 - pd) if out == "pending" else 0.0
             vals = {
                 "revenue": rev * pd, "cogs": line_cogs * (pd if out != "lost" else 1.0),
@@ -257,6 +273,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             }
             vals["profit"] = vals["revenue"] - vals["cogs"] - vals["commission"] - vals["ship"] - vals["packing"] - vals["ret"] - vals["ads"]
             vals["est_profit"] = vals["profit"] if out == "pending" else 0.0
+            vals["ads_direct"] = ads_direct
             gk = "returned" if out == "lost" else out
             g_add = {k_: vals[k_] for k_ in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit")}
             if out == "delivered":
@@ -274,7 +291,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             if unit_cost:
                 va["unit_cost"] = unit_cost
             for tgt in (acc, T):
-                for key in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit", "est_profit"):
+                for key in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "ads_direct", "profit", "est_profit"):
                     tgt[key] += vals[key]
                 tgt["units"] += qty
                 for k_, v_ in g_add.items():
@@ -302,6 +319,21 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 acc["_w_ret"] += 1 if out == "returned" else 0
                 if r["parcels"] > 0:
                     acc["shipped"] += 1
+    # produse cu reclamă plătită, dar fără nicio comandă în perioadă: pierdere curată
+    by_pid = {}
+    for v in variants.values():
+        if v.get("product_id"):
+            by_pid.setdefault(v["product_id"], v)
+    for p, amount in spend["direct"].items():
+        if n_orders.get(p) or amount <= 0:
+            continue
+        v = by_pid.get(p) or {}
+        acc = P[p] = {**_blank(), "id": p, "title": v.get("product_title") or "(produs necunoscut)", "image": v.get("image"),
+                      "shops": {v.get("shop") or shopify.MAIN}, "variants": {}}
+        for tgt in (acc, T):
+            tgt["ads"] += amount * k
+            tgt["ads_direct"] += amount * k
+            tgt["profit"] -= amount * k
     for out, n in T_orders.items():
         T[out] += n
     T["orders"] = len(recs)
@@ -352,6 +384,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         "losers": {"count": len(losers), "loss": round(sum(r["profit"] for r in losers), 2)},
         "winners": {"count": sum(1 for r in rows if r["profit"] > 0), "profit": round(sum(r["profit"] for r in rows if r["profit"] > 0), 2)},
         "general_rate": round(g_rate * 100, 1), "ads_months": ads_months,
+        "ads_import": {"used": bool(spend["covered"]), "direct": round(spend["direct_total"], 2), "general": round(spend["general_range"], 2)},
         "no_ads": sorted({m["period"] for m in ads_months if not m["ads"] and m["shop"] != shopify.TRENDYOL and m["orders"]}),
         "costs": {"return": ret_cost, "trendyol_shipping": ty_ship, "vat_payer": payer},
         "line_values": {"running": bool(s.get("line_values_running")), "done": bool(s.get("line_values_done")),

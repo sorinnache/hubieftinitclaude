@@ -227,7 +227,7 @@ query Variants($after: String) {
     nodes {
       id title sku barcode%COST%
       media(first: 1) { nodes { preview { image { url } } } }
-      product { id title status featuredMedia { preview { image { url } } } }
+      product { id title handle status featuredMedia { preview { image { url } } } }
     }
   }
 }
@@ -343,7 +343,7 @@ async def sync_products() -> dict:
                           ((((p.get("featuredMedia") or {}).get("preview") or {}).get("image") or {}).get("url"))
                     vt = v.get("title") or ""
                     await db.stock_variants.update_one({"variant_id": vid}, {
-                        "$set": {"product_id": _tail(p.get("id")), "product_title": p.get("title") or "",
+                        "$set": {"product_id": _tail(p.get("id")), "product_title": p.get("title") or "", "handle": p.get("handle") or "",
                                  "variant_title": "" if vt == "Default Title" else vt, "sku": v.get("sku") or "",
                                  "barcode": v.get("barcode") or "",
                                  "image": img, "status": p.get("status") or "ACTIVE", "deleted": False, "shop": shop_key,
