@@ -100,8 +100,9 @@ function Tally({ x, generalRate, total }) {
     { k: "delivered", label: "Comenzi livrate", note: "ai încasat banii; scazi costul produsului, curierul, coletarea și reclama" },
     { k: "returned", label: "Comenzi refuzate", note: "nu ai încasat nimic; produsul s-a întors în stoc, dar ai plătit curierul, coletarea și reclama" },
     { k: "cancelled", label: "Comenzi anulate înainte de expediere", note: "ai plătit doar reclama care a adus comanda" },
+    { k: "unshipped", label: "Comenzi neexpediate (neconfirmate)", note: "nu au plecat din depozit; ai plătit doar reclama care a adus comanda" },
     { k: "stale", label: "Expediate de mult, fără rezultat de la curier", note: "socotite ca neîncasate: curier, coletare și reclamă plătite" },
-    { k: "pending", label: "Comenzi încă nelivrate (estimare)", note: `din ${n0(g.pending.n)} se vor livra probabil ${n0(x.exp_delivered)}, la rata de livrare ${x.rate !== null && x.delivered + x.returned + x.lost >= 8 ? "a produsului" : `generală (${pct(generalRate)})`}` },
+    { k: "pending", label: "Comenzi în curs (estimare)", note: `pe drum la curier sau plasate în ultimele zile; din ${n0(g.pending.n)} se vor livra probabil ${n0(x.exp_delivered)}` },
   ].filter((r) => g[r.k].n > 0);
   return (
     <div className="overflow-x-auto">
@@ -169,7 +170,7 @@ function Detail({ r, onClose, generalRate }) {
   const costs = [
     { label: "Costul produselor livrate", v: r.cogs },
     { label: "Curier și coletare", hint: "la toate coletele trimise, și cele refuzate", v: courier },
-    { label: "Reclame", hint: r.ads_direct > 0 ? `${lei(r.ads_direct)} cheltuială reală pe produs (din import)${r.ads - r.ads_direct > 0.5 ? ` + ${lei(r.ads - r.ads_direct)} partea lui din reclamele generale` : ""}` : "media pe site, la toate comenzile plasate — nu costul real al produsului", v: r.ads },
+    { label: "Reclame", hint: r.ads_direct > 0 ? `la toate comenzile plasate, și cele neexpediate · ` + `${lei(r.ads_direct)} cheltuială reală pe produs (din import)${r.ads - r.ads_direct > 0.5 ? ` + ${lei(r.ads - r.ads_direct)} partea lui din reclamele generale` : ""}` : "media pe site, la toate comenzile plasate (și cele neexpediate) — nu costul real al produsului", v: r.ads },
     { label: "Comision marketplace", v: r.commission },
   ].filter((c) => c.v > 0.5);
   const top = costs.reduce((x, c) => (c.v > (x?.v || 0) ? c : x), null);
@@ -183,8 +184,8 @@ function Detail({ r, onClose, generalRate }) {
           <div className="mt-1 text-slate-600">{loss ? "pierdere" : "profit"} în perioada aleasă · <b>{sgn(r.profit_per_order)}</b> la fiecare comandă plasată</div>
         </div>
 
-        <div className="grid grid-cols-4 gap-2 text-center">
-          {[["Comenzi", r.orders], ["Livrate", r.delivered], ["Refuzate", r.returned + r.lost], ["Rată de livrare", pct(r.rate)]].map(([l, v]) => (
+        <div className="grid grid-cols-3 gap-2 text-center sm:grid-cols-5">
+          {[["Comenzi plasate", r.orders], ["Neexpediate", r.unshipped + r.cancelled], ["Livrate", r.delivered], ["Refuzate", r.returned + r.lost], ["Rată de livrare", pct(r.rate)]].map(([l, v]) => (
             <div key={l} className="rounded-xl bg-slate-50 px-2 py-2.5"><div className="text-xl font-bold tabular">{typeof v === "number" ? n0(v) : v}</div><div className="text-xs text-slate-500">{l}</div></div>
           ))}
         </div>
@@ -218,7 +219,8 @@ function Detail({ r, onClose, generalRate }) {
           </div>
         </div>
         {zeroHint(r) && <div className="text-slate-700">{zeroHint(r)}</div>}
-        {r.pending > 0 && <div className="text-xs text-slate-500">{n0(r.pending)} comenzi sunt încă pe drum; pentru ele am estimat câte se vor livra ({sgn(r.est_profit, 0)} din total e estimare).</div>}
+        {r.unshipped + r.cancelled > 0 && <div className="text-xs text-slate-500">{n0(r.unshipped + r.cancelled)} comenzi nu au plecat din depozit ({n0(r.unshipped)} neconfirmate, {n0(r.cancelled)} anulate). Pentru ele ai plătit doar reclama; rata de livrare se calculează din comenzile expediate.</div>}
+        {r.in_progress > 0 && <div className="text-xs text-slate-500">{n0(r.in_progress)} comenzi sunt în curs (pe drum sau plasate în ultimele zile); pentru ele am estimat rezultatul ({sgn(r.est_profit, 0)} din total e estimare).</div>}
         {r.missing_cost_units > 0 && <div className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{r.missing_cost_units} bucăți nu au cost de achiziție în Stocuri, deci profitul real e mai mic decât cel de aici.</div>}
 
         {/* pentru cine vrea să verifice calculul */}
@@ -374,7 +376,7 @@ function exportCsv(rows, range) {
   const head = ["Produs", "Comenzi plasate", "Anulate", "Livrate", "Refuzate", "In curs", "Rata livrare %", "Venit fara TVA", "Cost produse", "Reclame", "Curier dus", "Curier retur", "Coletare", "Comision", "Profit", "Marja %", "Profit pe comanda", "Reclama pe comanda", "Reclama maxima pe comanda", "Rata minima de livrare %"];
   const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const f = (v) => (v === null || v === undefined ? "" : Number(v).toFixed(2).replace(".", ","));
-  const lines = rows.map((r) => [r.title, r.orders, r.cancelled, r.delivered, r.returned + r.lost, r.pending, f(r.rate), f(r.revenue), f(r.cogs), f(r.ads), f(r.ship), f(r.ret), f(r.packing), f(r.commission), f(r.profit), f(r.margin), f(r.profit_per_order), f(r.ads_per_order), f(r.be_ads), f(r.be_rate)].map(esc).join(";"));
+  const lines = rows.map((r) => [r.title, r.orders, r.cancelled, r.delivered, r.returned + r.lost, r.in_progress, f(r.rate), f(r.revenue), f(r.cogs), f(r.ads), f(r.ship), f(r.ret), f(r.packing), f(r.commission), f(r.profit), f(r.margin), f(r.profit_per_order), f(r.ads_per_order), f(r.be_ads), f(r.be_rate)].map(esc).join(";"));
   const blob = new Blob(["\ufeff" + [head.map(esc).join(";"), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -476,7 +478,7 @@ export default function ProductProfit() {
           <Kpi icon={Wallet} label="Venit (fără TVA)" value={lei(T.revenue)} sub={`${n0(T.delivered)} comenzi livrate din ${n0(T.orders)} plasate`} />
           <Kpi icon={T.profit < 0 ? TrendingDown : TrendingUp} label="Profit din produse" value={lei(T.profit)} tone={T.profit < 0 ? "red" : "green"} sub={`marjă ${pct(T.margin)} · ${lei(T.profit_per_order, 2)} / comandă plasată`} />
           <Kpi icon={Megaphone} label="Reclame" value={lei(T.ads)} sub={`${lei(T.ads_per_order, 2)} / comandă plasată · ${T.ads_per_delivered !== null ? lei(T.ads_per_delivered, 2) : "—"} / livrată`} />
-          <Kpi icon={PackageCheck} label="Rata de livrare" value={pct(T.rate)} sub={`${n0(T.returned + T.lost)} refuzate · ${n0(T.pending)} în curs · ${n0(T.cancelled)} anulate`} />
+          <Kpi icon={PackageCheck} label="Rata de livrare" value={pct(T.rate)} sub={`din cele expediate · ${n0(T.returned + T.lost)} refuzate · ${n0(T.unshipped + T.cancelled)} neexpediate · ${n0(T.in_progress)} în curs`} />
           <Kpi icon={TrendingDown} label="Produse pe pierdere" value={n0(d.losers.count)} tone={d.losers.count ? "red" : undefined} sub={d.losers.count ? `pierd împreună ${lei(Math.abs(d.losers.loss))} · ${n0(d.winners.count)} produse pe plus` : "niciun produs pe minus"} />
         </div>
 
@@ -524,7 +526,7 @@ export default function ProductProfit() {
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{n0(r.orders)}<div className="text-[11px] text-slate-400">{n0(r.delivered)} livrate</div></td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{pct(r.rate)}{r.pending > 0 && <div className="text-[11px] text-slate-400">{n0(r.pending)} în curs</div>}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{pct(r.rate)}<div className="text-[11px] text-slate-400">{r.unshipped + r.cancelled > 0 && `${n0(r.unshipped + r.cancelled)} neexped.`}{r.in_progress > 0 && ` ${n0(r.in_progress)} în curs`}</div></td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular">{lei(r.revenue)}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.cogs)}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right tabular text-slate-600">{lei(r.ads)}<div className="text-[11px] text-slate-400">{r.orders > 0 ? `${lei(r.ads_per_order)} / com.` : "fără comenzi"}{r.ads_direct > 0 && <span className="ml-1 rounded bg-emerald-100 px-1 font-semibold text-emerald-700">real</span>}</div></td>
@@ -551,7 +553,8 @@ export default function ProductProfit() {
             <li><b>Reclame, fără import:</b> fiecare comandă plasată (și cele anulate sau refuzate) primește costul mediu pe comandă din luna ei: reclamele introduse în Profit împărțite la comenzile plasate pe site.</li>
             <li><b>Venit și cost produs:</b> doar pentru comenzile livrate. La refuz produsul se întoarce în stoc, dar rămân curierul dus, curierul retur, coletarea și reclama.</li>
             <li><b>Comenzi cu mai multe produse:</b> venitul, curierul, coletarea și reclama se împart pe produse după valoarea lor în comandă.</li>
-            <li><b>Comenzi încă nelivrate:</b> se estimează cu rata de livrare a produsului (sau rata generală, {pct(d.general_rate)}, dacă produsul are sub 8 comenzi finalizate).</li>
+            <li><b>Comenzi neexpediate:</b> cele anulate și cele rămase neconfirmate (neexpediate de peste 5 zile) costă doar reclama care le-a adus. Rata de livrare se calculează din comenzile expediate.</li>
+            <li><b>Comenzi în curs:</b> cele pe drum la curier se estimează cu rata de livrare a produsului (sau rata generală, {pct(d.general_rate)}, dacă produsul are sub 8 comenzi finalizate); cele plasate în ultimele 5 zile, și cu șansa de a fi expediate.</li>
           </ul>
           {d.ads_months.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2 text-xs">

@@ -29,6 +29,7 @@ from .db import get_db
 
 router = APIRouter(prefix="/profit-produse", tags=["Profit produse"])
 TZ = ZoneInfo("Europe/Bucharest")
+FRESH_DAYS = 5         # o comandă neexpediată mai veche de atât nu mai pleacă (neconfirmată la telefon): rămâne doar reclama
 MIN_FINAL = 8          # sub atâtea comenzi finalizate, rata produsului nu e de încredere → folosim rata generală
 MONEY = ("revenue", "cogs", "ship", "ret", "packing", "ads", "ads_direct", "commission", "profit", "est_profit")
 
@@ -50,12 +51,16 @@ def _month(iso: str) -> str:
 
 
 def _outcome(o: dict, trk: dict, now: datetime, stale_days: int) -> str:
-    """delivered | returned | lost | stale | pending | cancelled"""
+    """delivered | returned | lost | stale | pending (pe drum) | waiting (neexpediată, recentă) |
+    unshipped (neexpediată, veche — nu a fost confirmată) | cancelled"""
     fs = [f for f in o.get("fulfillments") or [] if f.get("status") == "SUCCESS"]
     if o.get("delivered_at") and not o.get("cancelled"):
         return "delivered"
     if not fs:
-        return "cancelled" if o.get("cancelled") else "pending"
+        if o.get("cancelled"):
+            return "cancelled"
+        made = deliveries._dt(o.get("created_at"))
+        return "waiting" if made and now - made <= timedelta(days=FRESH_DAYS) else "unshipped"
     if o.get("shop") == shopify.TRENDYOL:
         return "returned" if o.get("cancelled") else "pending"
     outs = []
@@ -86,7 +91,7 @@ def _outcome(o: dict, trk: dict, now: datetime, stale_days: int) -> str:
     return "stale" if ship_at and now - ship_at > timedelta(days=stale_days) else "pending"
 
 
-GROUPS = ("delivered", "returned", "cancelled", "stale", "pending")
+GROUPS = ("delivered", "returned", "cancelled", "unshipped", "stale", "pending")
 GKEYS = ("gross_product", "gross_shipping", "gross_extras", "vat", "revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit")
 
 
@@ -95,7 +100,7 @@ def _groups() -> dict:
 
 
 def _blank() -> dict:
-    return {"groups": _groups(),"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0,
+    return {"groups": _groups(),"orders": 0, "cancelled": 0, "shipped": 0, "delivered": 0, "returned": 0, "lost": 0, "stale": 0, "pending": 0, "unshipped": 0, "waiting": 0,
             "units": 0, "units_delivered": 0, "missing_cost_units": 0,
             # sume exacte pe comandă (pentru praguri): marja la o livrare, costul fix la o expediere, returul
             "_m": 0.0, "_fix": 0.0, "_ret": 0.0, "_w_del": 0, "_w_ship": 0, "_w_ret": 0, "_w": 0,
@@ -221,6 +226,24 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         d, n = fin[p]
         return d / n if n >= MIN_FINAL else g_rate
 
+    # câte comenzi ajung să fie expediate (restul rămân neconfirmate sau se anulează) — pentru cele abia plasate
+    sent = defaultdict(lambda: [0, 0])
+    gs = [0, 0]
+    for r in recs:
+        if r["out"] == "waiting":
+            continue
+        went = r["parcels"] > 0
+        gs[1] += 1
+        gs[0] += went
+        for p in {pid_of(l) for l in r["prod"]}:
+            sent[p][1] += 1
+            sent[p][0] += went
+    g_ship = gs[0] / gs[1] if gs[1] else 1.0
+
+    def ship_of(p: str) -> float:
+        a_, n = sent[p]
+        return a_ / n if n >= MIN_FINAL else g_ship
+
     # reclama reală a unui produs se împarte egal pe comenzile care îl conțin (ca să avem un cost pe comandă)
     n_orders = defaultdict(int)
     for r in recs:
@@ -235,8 +258,8 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         o, out = r["o"], r["out"]
         T_orders[out] += 1
         T["_w"] += 1
-        T["groups"]["returned" if out == "lost" else out]["n"] += 1
-        T["_w_ship"] += 1 if (r["parcels"] > 0 or out == "pending") else 0
+        T["groups"]["returned" if out == "lost" else "pending" if out == "waiting" else out]["n"] += 1
+        T["_w_ship"] += 1 if r["parcels"] > 0 else 0
         T["_w_del"] += 1 if out == "delivered" else 0
         T["_w_ret"] += 1 if out == "returned" else 0
         seen = set()
@@ -256,25 +279,31 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
             unit_cost = float(c) if c and float(c) > 0 else 0.0
             line_cogs = unit_cost * qty * r["cogs_f"]
             # probabilitatea de livrare a comenzii, văzută din acest produs
-            pd = 1.0 if out == "delivered" else rate_of(p) if out == "pending" else 0.0
-            shipped = r["parcels"] > 0 or out == "pending"
-            n_par = r["parcels"] or (1 if out == "pending" else 0)
+            # șansa să fie expediată (1 dacă a plecat deja) și șansa să fie livrată
+            ps = 1.0 if r["parcels"] > 0 else ship_of(p) if out == "waiting" else 0.0
+            pd = 1.0 if out == "delivered" else ps * rate_of(p) if out in ("pending", "waiting") else 0.0
+            shipped = r["parcels"] > 0
+            n_par = r["parcels"] or ps        # comandă abia plasată: un colet, cu probabilitatea de expediere
+            if out in ("pending", "waiting"):
+                T["_exp"] = T.get("_exp", 0.0) + pd * share
             rev = r["revenue"] * share
             m_del = rev - line_cogs - r["commission"] * share          # ce rămâne dintr-o livrare, înainte de transport și reclame
             fix = (r["ship1"] + r["pack1"]) * n_par * share            # se plătește la orice expediere
             ret = r["ret1"] * n_par * share                            # se plătește doar la refuz
             ads_direct = spend["direct"].get(p, 0.0) / n_orders[p] * k if p not in seen and p in spend["direct"] else 0.0
             ads = r["ads"] * share + ads_direct
-            p_ret = 1.0 if out in ("returned",) else (1 - pd) if out == "pending" else 0.0
+            p_ret = 1.0 if out in ("returned",) else max(0.0, ps - pd) if out in ("pending", "waiting") else 0.0
+            if out == "waiting":
+                ret = r["ret1"] * share
             vals = {
                 "revenue": rev * pd, "cogs": line_cogs * (pd if out != "lost" else 1.0),
                 "commission": r["commission"] * share * pd,
                 "ship": r["ship1"] * n_par * share, "packing": r["pack1"] * n_par * share, "ret": ret * p_ret, "ads": ads,
             }
             vals["profit"] = vals["revenue"] - vals["cogs"] - vals["commission"] - vals["ship"] - vals["packing"] - vals["ret"] - vals["ads"]
-            vals["est_profit"] = vals["profit"] if out == "pending" else 0.0
+            vals["est_profit"] = vals["profit"] if out in ("pending", "waiting") else 0.0
             vals["ads_direct"] = ads_direct
-            gk = "returned" if out == "lost" else out
+            gk = "returned" if out == "lost" else "pending" if out == "waiting" else out
             g_add = {k_: vals[k_] for k_ in ("revenue", "cogs", "commission", "ship", "packing", "ret", "ads", "profit")}
             if out == "delivered":
                 own = float(l.get("value") or 0) if r["has_values"] else r["total"] * share
@@ -314,6 +343,7 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
                 # numărători pentru „pe o comandă”: o comandă care conține produsul contează o dată
                 acc["_w"] += 1
                 acc["groups"][gk]["n"] += 1
+                acc["_exp"] = acc.get("_exp", 0.0) + (pd if out in ("pending", "waiting") else 0.0)
                 acc["_w_ship"] += 1 if shipped else 0
                 acc["_w_del"] += 1 if out == "delivered" else 0
                 acc["_w_ret"] += 1 if out == "returned" else 0
@@ -361,7 +391,8 @@ async def compute(frm: str, to: str, shop: Optional[str] = None) -> dict:
         for g in x["groups"].values():
             for key in GKEYS:
                 g[key] = round(g[key], 2)
-        x["exp_delivered"] = round(x["groups"]["pending"]["n"] * (x["rate"] if x["rate"] is not None and final >= MIN_FINAL else g_rate * 100) / 100, 1)
+        x["exp_delivered"] = round(x.get("_exp") or 0.0, 1)
+        x["in_progress"] = x["pending"] + x["waiting"]
         for key in list(x):
             if key.startswith("_"):
                 del x[key]
