@@ -312,11 +312,11 @@ function AdsImport({ onClose, onChanged }) {
   return (
     <Modal open onClose={onClose} title="Reclame pe produse — import din fișier" wide>
       <div className="space-y-5 text-sm">
-        <p className="text-slate-600">Încarcă fișierul cu cheltuiala de reclame pe fiecare produs (Excel sau CSV). Pentru lunile importate, fiecare produs primește costul lui real de reclamă, nu media pe site. Reclamele fără produs se împart în continuare pe toate comenzile.</p>
+        <p className="text-slate-600">Încarcă exportul lunar „cheltuială pe produs” făcut de agenți (fișierul Excel cu foile „Pe produs”, „Pe platformă”, „Nealocat”), câte un fișier pe lună și pe site. Pentru lunile importate, fiecare produs primește costul lui real de reclamă, nu media pe site. Rândul „Nealocat” se împarte pe toate comenzile lunii.</p>
         <div className="flex flex-wrap gap-2">
           <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => e.target.files[0] && upload(e.target.files[0])} />
           <Button onClick={() => fileRef.current?.click()} loading={busy}><Upload className="h-4 w-4" /> Încarcă fișier</Button>
-          <Button variant="outline" onClick={model}><Download className="h-4 w-4" /> Descarcă modelul de fișier</Button>
+          <Button variant="outline" onClick={model} title="Format alternativ, pe zile: un rând pe zi, platformă și produs"><Download className="h-4 w-4" /> Model alternativ (pe zile)</Button>
         </div>
 
         {res && (
@@ -328,7 +328,7 @@ function AdsImport({ onClose, onChanged }) {
         )}
 
         {!o ? <Spinner className="h-5 w-5" /> : o.groups.length === 0 ? (
-          <div className="rounded-xl bg-slate-50 p-4 text-slate-600">Nu ai importat încă nimic. Descarcă modelul, dă-l platformei care face exportul și încarcă aici fișierul primit.</div>
+          <div className="rounded-xl bg-slate-50 p-4 text-slate-600">Nu ai importat încă nimic. Încarcă aici exportul lunar primit de la agenți.</div>
         ) : (
           <div>
             <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Ce este importat</div>

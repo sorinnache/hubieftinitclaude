@@ -14,6 +14,8 @@ import calendar
 import csv
 import io
 import re
+import unicodedata
+from urllib.parse import unquote
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Optional
@@ -70,10 +72,15 @@ def _shop(v: str) -> Optional[str]:
     return None
 
 
+def _hnorm(h: str) -> str:
+    """Handle-ul Shopify, adus la aceeași formă indiferent cum vine (cu %C8%9B sau cu ț, litere mari/mici)."""
+    return unicodedata.normalize("NFC", unquote(str(h or ""))).strip().strip("/").lower()
+
+
 def _handle(v: str) -> str:
     s = _text(v).strip()
     m = re.search(r"/products/([^/?#\s]+)", s)
-    return (m.group(1) if m else s if s and "/" not in s and " " not in s else "").lower()
+    return _hnorm(m.group(1) if m else s if s and "/" not in s and " " not in s else "")
 
 
 def _day_or_month(v) -> tuple[Optional[str], Optional[str]]:
@@ -112,8 +119,110 @@ def _rows_of(data: bytes, filename: str) -> list[list]:
     return [r for r in csv.reader(io.StringIO(text), delimiter=delim)]
 
 
+def _sheets(data: bytes, filename: str) -> dict[str, list[list]]:
+    """Toate foile unui .xlsx (exportul agenților are mai multe); pentru .xls / CSV, o singură „foaie”."""
+    if data[:4] == b"PK\x03\x04":
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        return {ws.title: [list(r) for r in ws.iter_rows(values_only=True)] for ws in wb.worksheets}
+    return {"": _rows_of(data, filename)}
+
+
+_SPEND_COL = re.compile(r"^cheltuiala\s+(.+)$")
+_PERIOD = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})\s*[–—-]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})")
+
+
+def _parse_summary(sheets: dict[str, list[list]], filename: str) -> Optional[tuple[list[dict], list[str]]]:
+    """Exportul lunar „cheltuială pe produs” făcut de agenți: un rând pe produs, câte o coloană „Cheltuială <platformă>”,
+    rândul „Nealocat” (reclame fără produs) și rândul TOTAL. Perioada e scrisă în foaia „Pe platformă”."""
+    target = None
+    for rows in sheets.values():
+        for i, r in enumerate(rows[:15]):
+            names = [_norm(c) for c in r]
+            plat = {j: _SPEND_COL.match(n).group(1) for j, n in enumerate(names) if _SPEND_COL.match(n)}
+            plat = {j: p for j, p in plat.items() if not p.startswith("total")}
+            if "produs" in names and plat:
+                target = (rows, i, names.index("produs"), names.index("link") if "link" in names else None, plat)
+                break
+        if target:
+            break
+    if not target:
+        return None
+    rows, hi, c_prod, c_link, plat = target
+    # perioada: „Perioada: 01.11.2026 – 30.11.2026” oriunde în fișier; altfel luna din numele fișierului
+    start = end = None
+    for rs in sheets.values():
+        for r in rs:
+            for c in r:
+                m = _PERIOD.search(c) if isinstance(c, str) and "erioada" in c else None
+                if m:
+                    start, end = date(int(m[3]), int(m[2]), int(m[1])), date(int(m[6]), int(m[5]), int(m[4]))
+    if not start:
+        m = re.search(r"(20\d{2})[-_.](\d{2})(?!\d)", filename or "")
+        if not m:
+            raise HTTPException(400, "Nu găsesc perioada exportului. Fișierul trebuie să aibă rândul „Perioada: ZZ.LL.AAAA – ZZ.LL.AAAA” sau luna în nume (…_2026-11.xlsx).")
+        y, mo = int(m[1]), int(m[2])
+        start, end = date(y, mo, 1), date(y, mo, calendar.monthrange(y, mo)[1])
+    if (start.year, start.month) != (end.year, end.month) or end < start:
+        raise HTTPException(400, f"Exportul acoperă {start:%d.%m.%Y} – {end:%d.%m.%Y}. Încarcă fișiere pe câte o lună (sau o parte dintr-o singură lună).")
+    month = start.strftime("%Y-%m")
+    full = start.day == 1 and end.day == calendar.monthrange(end.year, end.month)[1]
+    days = [date(start.year, start.month, d).isoformat() for d in range(start.day, end.day + 1)]
+    # site-ul: din linkurile produselor, apoi din „client …”, apoi din numele fișierului
+    shop = None
+    for r in rows[hi + 1:]:
+        m = re.match(r"https?://(?:www\.)?([^/]+)/", _text(r[c_link])) if c_link is not None and c_link < len(r) else None
+        if m:
+            shop = _shop(m.group(1))
+            break
+    if not shop:
+        blob = " ".join(c for rs in sheets.values() for r in rs for c in r if isinstance(c, str) and "client" in c.lower())
+        m = re.search(r"client\s+([\w.-]+)", blob)
+        shop = _shop(m.group(1)) if m else _shop((filename or "").split("_")[0])
+    if not shop:
+        raise HTTPException(400, "Nu pot afla pentru ce site este exportul (din linkurile produselor sau din rândul „client …”).")
+
+    out, errors = [], []
+    sums, stated = defaultdict(float), {}
+
+    def add(platform: str, ident: dict, amount: float, label: str):
+        if full:
+            out.append({"date": f"{month}-01", "gran": "month", "month": month, "shop": shop, "platform": platform,
+                        "ident": ident, "campaign": label, "amount": round(amount, 4)})
+        else:   # o parte de lună: împărțim egal pe zilele ei, ca să se lege corect de perioada aleasă în hub
+            for d in days:
+                out.append({"date": d, "gran": "day", "month": month, "shop": shop, "platform": platform,
+                            "ident": ident, "campaign": label, "amount": round(amount / len(days), 4)})
+
+    for n, r in enumerate(rows[hi + 1:], start=hi + 2):
+        name = _text(r[c_prod]) if c_prod < len(r) else ""
+        if not name:
+            continue
+        key = _norm(name)
+        vals = {plat[j]: _num(r[j]) if j < len(r) else 0.0 for j in plat}
+        if key == "total":
+            stated = vals
+            continue
+        general = key.startswith("nealocat")
+        link = _text(r[c_link]) if c_link is not None and c_link < len(r) else ""
+        ident = {} if general else {k: v for k, v in {"handle": _handle(link), "title": name}.items() if v}
+        for pname, amount in vals.items():
+            if amount > 0:
+                platform = _platform(pname)
+                sums[pname] += amount
+                add(platform, ident, amount, "reclame fără produs (Nealocat)" if general else "")
+    for pname, tot in stated.items():
+        if abs(tot - sums.get(pname, 0.0)) > 1:
+            errors.append(f"Atenție: la {pname} rândul TOTAL spune {tot:.2f} lei, dar rândurile adunate dau {sums.get(pname, 0.0):.2f} lei")
+    return out, errors
+
+
 def parse(data: bytes, filename: str = "") -> tuple[list[dict], list[str]]:
-    rows = _rows_of(data, filename)
+    sheets = _sheets(data, filename)
+    summary = _parse_summary(sheets, filename)
+    if summary is not None:
+        return summary
+    rows = next(iter(sheets.values()))
     head_i, cols = None, {}
     for i, r in enumerate(rows[:30]):
         m = {}
@@ -176,7 +285,7 @@ def resolver(variants: dict):
         if v.get("sku"):
             by_sku.setdefault(v["sku"].strip().lower(), pid)
         if v.get("handle"):
-            by_handle.setdefault(v["handle"].lower(), pid)
+            by_handle.setdefault(_hnorm(v["handle"]), pid)
         if v.get("product_title"):
             by_title.setdefault(_norm(v["product_title"]), pid)
 
